@@ -35,6 +35,11 @@ export class EnebularClient {
     if (!/^https:\/\//i.test(cfg.baseUrl)) throw new Error(`baseUrl must use https: ${cfg.baseUrl}`);
   }
 
+  /** Performs the login now and keeps the token (used to verify credentials). */
+  async authenticate(): Promise<void> {
+    await this.login();
+  }
+
   private async login(): Promise<string> {
     const res = await this.fetchImpl(`${this.cfg.baseUrl}/auth/login`, {
       method: 'POST',

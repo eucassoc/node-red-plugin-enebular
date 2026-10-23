@@ -33,6 +33,7 @@ export class FlowService {
     credsOf: (id: string) => Record<string, unknown> | undefined,
   ): Promise<void> {
     return this.q.run(async () => {
+      // Ordering: remote PUT first, then local creds, so a failed PUT leaves the vault untouched.
       await api.putFlowSource(this.s.client(), this.pid(), fid, { flow: flows, packages });
       const creds: Creds = {};
       for (const n of flows) {

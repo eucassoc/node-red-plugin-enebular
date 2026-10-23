@@ -82,3 +82,16 @@ describe('EnebularClient', () => {
     expect(() => new EnebularClient({ ...cfg, baseUrl: 'http://enebular.test/api/v1' })).toThrow(/https/);
   });
 });
+
+describe('EnebularClient.authenticate', () => {
+  it('logs in once and reuses the token; throws on bad credentials', async () => {
+    const ok = fakeFetch((c) => (c.url.endsWith('/auth/login') ? { status: 200, body: { token: 'T' } } : { status: 200, body: {} }));
+    const c = new EnebularClient({ baseUrl: 'https://x/api/v1', email: 'a', password: 'b' }, ok.fetchImpl);
+    await c.authenticate();
+    await c.request('GET', '/anything');
+    expect(ok.calls.filter((x) => x.url.endsWith('/auth/login'))).toHaveLength(1);
+    expect(ok.calls[1].headers.authorization).toBe('Bearer T');
+    const bad = fakeFetch(() => ({ status: 401, body: {} }));
+    await expect(new EnebularClient({ baseUrl: 'https://x/api/v1', email: 'a', password: 'b' }, bad.fetchImpl).authenticate()).rejects.toThrow(EnebularAuthError);
+  });
+});

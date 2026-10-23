@@ -1,5 +1,4 @@
 import { EnebularClient } from "../enebular/client";
-import { listProjects } from "../enebular/api";
 import type { LocalStore } from "../store/files";
 import type { AppConfig } from "../store/vault";
 
@@ -27,7 +26,7 @@ export class Session {
   /** Verifies the credentials against enebular, then persists them. */
   async login(email: string, password: string): Promise<void> {
     const c = this.make(email, password);
-    await listProjects(c); // forces an actual login; throws on bad credentials
+    await c.authenticate(); // verified POST /auth/login; throws on bad credentials
     this.save({ ...this.config(), email, password });
     this.cached = c;
   }

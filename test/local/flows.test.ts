@@ -15,8 +15,7 @@ beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "enb-")); });
 function setup(remote: { flow: any[]; packages?: any; credentialIds?: string[] }, authOk = true) {
   const f = fakeFetch((c: Call) => {
     if (c.url.endsWith("/auth/login")) return authOk ? { status: 200, body: { token: "T" } } : { status: 401, body: {} };
-    if (c.method === "GET" && c.url.endsWith("/projects")) return { status: 200, body: [] };
-    if (c.method === "GET" && /\/flows\/F1$/.test(c.url))
+        if (c.method === "GET" && /\/flows\/F1$/.test(c.url))
       return { status: 200, body: { assetItem: { sourceCode: { flow: remote.flow, packages: remote.packages ?? {}, credentialIds: remote.credentialIds ?? [] } } } };
     if (c.method === "PUT") return { status: 200, body: {} };
     if (c.method === "POST" && c.url.endsWith("/versions")) return { status: 200, body: { id: "V1" } };

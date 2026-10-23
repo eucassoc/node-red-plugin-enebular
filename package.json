@@ -7,7 +7,7 @@
   "files": ["dist", "plugin", "installer"],
   "engines": { "node": ">=22.9" },
   "keywords": ["node-red", "enebular"],
-  "node-red": { "plugins": { "enebular": "plugin/enebular.js" } },
+  "node-red": { "version": ">=4.0.0", "plugins": { "enebular": "plugin/enebular.js" } },
   "scripts": {
     "build": "tsc",
     "test": "npm run typecheck:scripts && vitest run",
@@ -16,7 +16,6 @@
     "dev:fake": "node scripts/fake-enebular.mjs",
     "dev:local": "bash scripts/dev-local.sh"
   },
-  "peerDependencies": { "node-red": ">=4.0.0" },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "node-red": "5.0.9",

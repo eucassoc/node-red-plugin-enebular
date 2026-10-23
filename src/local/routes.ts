@@ -259,6 +259,8 @@ export function registerRoutes(RED: RED): void {
     const pid = x.session.config().projectId;
     if (!pid) throw new BadRequest("no enebular project selected");
     const list = await api.listAgents(x.session.client(), pid);
+    // Learn keys from agent logs first (TOFU), so an installed agent shows as "plugin" before any deploy.
+    await Promise.all(list.map((a) => x.keys.refresh(x.session, a.id).catch(() => RED.log.warn(`[enebular] could not read the plugin key of agent ${a.id}`))));
     const fid = x.session.config().openFlowId;
     const ov = fid ? x.vault.listOverrides(fid) : [];
     return list.map((a) => {

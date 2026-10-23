@@ -43,6 +43,8 @@
     if (xhr && xhr.statusText) return xhr.status + " " + xhr.statusText;
     return String(xhr);
   }
+  /** RED.notify renders strings as HTML: escape anything server-derived. */
+  function esc(v) { return $("<div>").text(String(v)).html(); }
   function items(res) { return Array.isArray(res) ? res : (res && Array.isArray(res.items) ? res.items : []); }
   function titleOf(o) { return o.title || o.name || o.id; }
 
@@ -127,7 +129,7 @@
     return api("POST", "save", payload).done(function () {
       RED.notify("Saved to enebular", { type: "success", timeout: 2000 });
     }).fail(function (xhr) {
-      var n = RED.notify("Failed to save to enebular: " + errMsg(xhr), {
+      var n = RED.notify("Failed to save to enebular: " + esc(errMsg(xhr)), {
         type: "error", timeout: -1,
         buttons: [
           { text: "close", click: function () { n.close(); } },
@@ -136,10 +138,18 @@
       });
     });
   }
-  function onDeploy() {
-    if (!S.status || !S.status.openFlow) return;
+  function doDeploySave() {
+    var st = S.status;
+    if (!st || !st.openFlow) return;
     var flows = RED.nodes.createCompleteNodeSet({ credentials: false });
     sendSave({ flows: flows, packages: collectPackages(flows) });
+  }
+  function onDeploy() {
+    // Capture the deployed set now; the status may be missing or stale (e.g. before the first refresh).
+    if (S.status && S.status.openFlow) return doDeploySave();
+    loadStatus().done(function () { if (S.status) doDeploySave(); }).fail(function () {
+      RED.notify("enebular save skipped: could not read the enebular status (" + esc(S.error.status || "unknown") + ")", "warning");
+    });
   }
 
   // ---------- refresh ----------
@@ -259,7 +269,7 @@
           if (r && r.warnings && r.warnings.length) sessionStorage.setItem("enebular.warnings", JSON.stringify(r.warnings));
         } catch (e) { /* storage unavailable */ }
         location.reload();
-      }).fail(function (x) { RED.notify("Could not open flow: " + errMsg(x), "error"); });
+      }).fail(function (x) { RED.notify("Could not open flow: " + esc(errMsg(x)), "error"); });
     }
     if (RED.nodes.dirty()) {
       confirmDlg("Open flow", "This editor has undeployed changes. Opening \"" + titleOf(f) + "\" replaces all flows here. Continue?", "open anyway", go);
@@ -456,7 +466,9 @@
       var t;
       try { t = RED.nodes.getType(n.type); } catch (e) { t = null; }
       if (t && t.credentials && Object.keys(t.credentials).length) {
-        res.push({ id: n.id, type: n.type, name: n.name || n.label || "", defs: t.credentials });
+        var defs = {};
+        Object.keys(t.credentials).forEach(function (f) { defs[f] = { type: t.credentials[f] && t.credentials[f].type }; });
+        res.push({ id: n.id, type: n.type, name: n.name || n.label || "", defs: defs });
       }
     });
     return res;
@@ -493,18 +505,20 @@
         var input = el("input").attr({ type: f.isPassword ? "password" : "text", autocomplete: "off", placeholder: "new value" });
         var state = f.set ? badge("set", "good") : badge("unset", "");
         var cleared = false;
-        function mark(v) {
-          (touched[f.nodeId] = touched[f.nodeId] || {})[f.field] = v;
+        var clearBtn;
+        function setTouched(v) {
+          var m = touched[f.nodeId] = touched[f.nodeId] || {};
+          if (v === undefined) { delete m[f.field]; if (!Object.keys(m).length) delete touched[f.nodeId]; }
+          else m[f.field] = v;
         }
         input.on("input", function () {
-          if (input.val() === "") { if (!cleared && touched[f.nodeId]) delete touched[f.nodeId][f.field]; return; }
-          cleared = false; clearBtn.removeClass("primary"); mark(input.val());
+          cleared = false; clearBtn.removeClass("primary");
+          if (input.val() === "") setTouched(undefined); else setTouched(input.val());
         });
-        var clearBtn = btn("clear", "", function () {
+        clearBtn = btn("clear", "", function () {
           cleared = !cleared;
           clearBtn.toggleClass("primary", cleared);
-          if (cleared) { input.val(""); mark(null); }
-          else if (touched[f.nodeId]) delete touched[f.nodeId][f.field];
+          if (cleared) { input.val(""); setTouched(null); } else setTouched(undefined);
         });
         if (!f.set) clearBtn.hide();
         t.append(el("tr")
@@ -536,7 +550,7 @@
         var w = sessionStorage.getItem("enebular.warnings");
         if (w) {
           sessionStorage.removeItem("enebular.warnings");
-          JSON.parse(w).forEach(function (m) { RED.notify("enebular: " + m, "warning"); });
+          JSON.parse(w).forEach(function (m) { RED.notify("enebular: " + esc(m), "warning"); });
         }
       } catch (e) { /* ignore */ }
       refresh();

@@ -7,6 +7,9 @@ import { join, resolve } from "node:path";
 import { startNodeRed } from "../helpers/nodered";
 import { LocalStore } from "../../src/store/files";
 import { Vault } from "../../src/store/vault";
+import { generateKeyPair } from "../../src/crypto/sealed";
+
+const AGENT_KEY = generateKeyPair().publicKey;
 
 const ROOT = resolve(__dirname, "../..");
 const SECRET = "int-secret";
@@ -32,6 +35,9 @@ async function fakeEnebular(): Promise<Fake> {
         return send(200, { assetItem: { sourceCode: { flow: FLOW, packages: {}, credentialIds: [] } } });
       }
       if (req.method === "GET" && u === "/projects/P1/flows") return send(200, [{ id: "F1", title: "Demo" }]);
+      if (req.method === "GET" && u === "/projects/P1/execution-environment/agent") return send(200, [{ id: "A1", title: "one" }, { id: "A2", title: "two" }]);
+      if (req.method === "GET" && u === "/projects/P1/execution-environment/agent/A1/logs") return send(200, { logEventsInfo: { events: [{ message: `[enebular-plugin] pubkey ${AGENT_KEY}`, timestamp: Date.now() }] } });
+      if (req.method === "GET" && u === "/projects/P1/execution-environment/agent/A2/logs") return send(500, {});
       if (req.method === "PUT" && u === "/projects/P1/flows/F1/source") { puts.push(JSON.parse(b)); return send(200, {}); }
       send(404, {});
     });
@@ -173,6 +179,18 @@ describe("local role", () => {
     const f = await h.call("POST", "/enebular/agents/A1/overrides/fields", { nodes: [{ id: "b1", type: "mqtt-broker", name: "br", defs: { user: { type: "text" }, password: { type: "password" } } }] });
     expect(f.status).toBe(200);
     expect(f.text).not.toContain("x\"");
+  }, 90_000);
+
+  it("GET /agents learns keys from logs (hasPlugin) and tolerates a failing agent", async () => {
+    const h = await boot();
+    await loggedInAndOpened(h);
+    const r = await h.call("GET", "/enebular/agents");
+    expect(r.status).toBe(200);
+    const a1 = r.json.find((a: any) => a.id === "A1");
+    const a2 = r.json.find((a: any) => a.id === "A2");
+    expect(a1.hasPlugin).toBe(true);
+    expect(a1.fingerprint).toMatch(/^[0-9a-f]{16}$/);
+    expect(a2.hasPlugin).toBe(false);
   }, 90_000);
 
   it("invalid ids are rejected with 400 and no enebular call", async () => {

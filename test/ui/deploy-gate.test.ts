@@ -121,3 +121,18 @@ describe("unsaved-warning keep/drop decision", () => {
     expect(html).toContain("sendSave({ flowId: st.openFlow.id,");
   });
 });
+
+describe("late confirmation in the UI", () => {
+  it("keeps polling a finished job every 15 s while recheckPending, and releases the buttons at the end of the job", () => {
+    expect(html).toContain("if (j.recheckPending) setTimeout(tick, 15000);");
+    expect(html).toMatch(/function release\(\) \{ if \(!released\)/);
+    expect(html).toContain('"acked-late": [tk("cred.ackedLate"), "good"]');
+    expect(html).toContain('j.recheckPending && p.cred === "timeout"');
+  });
+  it("labels exist in both catalogs", () => {
+    expect(en.cred.ackedLate).toBe("done (confirmation arrived late)");
+    expect(en.cred.lateWaiting).toBe("waiting for late confirmation");
+    expect(ja.cred.ackedLate).toBe("完了（確認が遅れて届きました）");
+    expect(ja.cred.lateWaiting).toBe("確認待ち（後から届くことがあります）");
+  });
+});

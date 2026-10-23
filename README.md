@@ -85,6 +85,9 @@ node-red                                          # 再起動
 2. `ENEBULAR_` で始まる環境変数名の制限を文書にする（今は 400 「要求の形式が正しくありません」だけ）。
 3. 実行環境からの状態の通知を、ログ以外の確かな経路で（たとえば実行環境のシャドウや状態 API に任意のキーを書ける）。ログは行が欠けることがあるため。
 4. ログの取得 API（`.../logs/filter?startTime&endTime`）を公式にし、欠けた行を取り直せるようにする。
+   - 実測: 実行環境のジャーナルには `cred-ack` が 11:41:14 (UTC) にあるのに、enebular の `logs/filter` には、その分の行が通常約60行のところ 17 行（11:45 は 18 行、11:46 は 8 行）しかありません。欠けた行は機器のジャーナルには残っています。Node-RED の再起動の前後の数十秒の行が（遅れるのではなく）失われ、受け渡しのたびに再起動が起きるため、確認の行がその間に落ちます。
+   - **提案: enebular-agent が Node-RED の標準出力をバッファし、再起動をまたいで送り切るようにする。**
+   - このリポジトリの対策: 実行環境側のプラグインは、起動後 30・60・120 秒に、その起動で出した `pubkey` と `cred-ack` をもう一度出します。5分のタイムアウトのあとは +2・+5・+10 分にログを読み直し、後から届いた確認は「完了（確認が遅れて届きました）」と表示します。
 5. ファイルアセットの `exec` を実行するユーザーと、`node-red/` の持ち主をそろえる（または権限のある実行方法を用意する）。
 6. 失敗したファイル配信を実行環境が自動で3回までやり直すこと、ファイルアセットを消しても機器上のファイルは残ることを文書にする。
 7. バージョンのタイトルの上限（30文字）を文書にする。
@@ -168,6 +171,9 @@ Once credentials have been handed over for a flow, the credentials of that flow'
 2. Document the restriction on env names starting with `ENEBULAR_`. Today the only feedback is a 400 "要求の形式が正しくありません。" ("the request format is invalid").
 3. A reliable non-log channel for execution environment status, for example letting a device write arbitrary keys to the execution environment shadow or a state API, because logs can drop lines.
 4. Make the time-window log API (`.../logs/filter?startTime&endTime`) official, with a way to re-fetch lost lines.
+   - Evidence: the execution environment's journal has `cred-ack` at 11:41:14 UTC, but enebular's `logs/filter` holds only 17 of the usual ~60 lines for that minute (18 at 11:45, 8 at 11:46). The lost lines are still in the device journal. Lines in the tens of seconds around a Node-RED restart are lost, not delayed, and every handoff causes a restart, so the ack falls into the loss window.
+   - **Proposal: enebular-agent should buffer Node-RED's stdout and flush it across restarts.**
+   - Mitigations here: the agent-side plugin prints its `pubkey` and the `cred-ack` of that boot again at 30, 60 and 120 s after boot; after the 5-minute timeout the local side reads the logs again at +2, +5 and +10 min and shows a late confirmation as "done (confirmation arrived late)".
 5. Align the user that runs file-asset `exec` with the owner of `node-red/`, or provide a privileged execution path.
 6. Document that the execution environment retries a failed file deploy automatically, 3 runs in total, and that deleting a file asset leaves the file on the device.
 7. Document the 30-character limit on version titles.

@@ -611,12 +611,20 @@
   function pollJob(jobId, onUpdate, isEnd) {
     activeJobs++; updateBusy();
     var stopped = false;
-    function finish() { if (!stopped) { stopped = true; activeJobs--; updateBusy(); } }
+    var released = false; // the buttons are enabled again once the job has ended, even while late confirmations are awaited
+    function release() { if (!released) { released = true; activeJobs--; updateBusy(); } }
+    function finish() { stopped = true; release(); }
     function tick() {
       if (stopped) return;
       api("GET", "jobs/" + encodeURIComponent(jobId)).done(function (j) {
         onUpdate(j);
-        if (isEnd(j)) { finish(); refresh(); } else setTimeout(tick, 2000);
+        if (!isEnd(j)) { setTimeout(tick, 2000); return; }
+        var first = !released;
+        release();
+        if (first) refresh();
+        // Timed-out confirmations are looked up again by the server (+2/+5/+10 min): keep the job fresh meanwhile.
+        if (j.recheckPending) setTimeout(tick, 15000);
+        else { stopped = true; if (!first) refresh(); }
       }).fail(function (x) { finish(); onUpdate(null, errMsg(x)); });
     }
     tick();
@@ -626,6 +634,7 @@
   var CRED_TEXT = {
     acked: [tk("cred.acked"), "good"],
     pending: [tk("cred.pending"), ""],
+    "acked-late": [tk("cred.ackedLate"), "good"],
     sending: [tk("cred.sending"), "info"],
     none: [tk("cred.none"), ""],
     skipped: [tk("cred.skipped"), "bad"],
@@ -745,7 +754,7 @@
               var p = per[aid];
               tbl.append(el("tr").append(el("td", "", ag ? (ag.title || ag.identifier || aid) : aid))
                 .append(el("td").append(badge(t("deploy.deployBadge", { state: tmap(DEPLOY_TEXT, p.deploy) }), p.deploy === "done" ? "good" : (p.deploy === "pending" ? "" : "bad"))))
-                .append(el("td").append(credBadge(p.cred))));
+                .append(el("td").append(credBadge(p.cred)).append(j.recheckPending && p.cred === "timeout" ? $("<span> </span>").add(badge(t("cred.lateWaiting"), "info")) : $())));
             });
             progress.append(tbl);
             if (ended) list.find("input").prop("disabled", false);

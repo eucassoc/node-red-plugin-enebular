@@ -34,6 +34,9 @@ Log delay: lines usually appear in `logs/filter` 30–60 s after they are printe
    - about 07:58:12–08:03:36: after the credential env change restarted Node-RED, including `pubkey`, `cred-ack` and "Connected to broker".
    - about 08:05:02–08:10:15: the same pattern on the second deploy.
 
+   - **Evidence from a live run (agent journal versus enebular, 2026-10-23, UTC).** The agent's journal shows `[enebular-plugin] cred-ack <flowId> <sentAt>` at 11:41:14, but `logs/filter`, read about 15 minutes later, holds only 17 of the usual ~60 lines for the minute 11:41, 18 for 11:45 and 8 for 11:46 (about 60 per minute normally). The missing lines are all still in the device journal. Lines in the tens of seconds around a Node-RED restart are lost, not delayed, and every handoff causes such a restart, so the ack falls into the loss window.
+   - Mitigations in this repo: the agent plugin prints its `pubkey` and any `cred-ack` of this boot again at 30, 60 and 120 s after boot; after a 5-minute timeout the local side reads the logs again at +2, +5 and +10 min and reports a late ack as "acked (late)".
+
    Fix e055afe: install completion also uses the file-deploy record (`deployed` / `deployFail`; the installer exits 0 only after install-ok). The verified failure status `deployFail` is now recognized for flow deploys too. **`pubkey` and `cred-ack` detection still depends on logs only.** No second signal was built; it is listed as a proposal for enebular. The design keeps a lost ack safe: the credential env variable is removed on timeout, and the device had already stored the credentials.
 6. **enebular rejects env names starting with `ENEBULAR_` (HTTP 400 "要求の形式が正しくありません。", "the request format is invalid")**, verified with `ENEBULAR_PLUGIN` and `ENEBULAR_PLUGIN_X`. `NRPE_*`, `XENEBULAR_*` and lowercase `enebular_*` are accepted. Fix d226a60 (R13): the variables are renamed to `NRPE_PLUGIN`, `NRPE_PLUGIN_CRED` and `NRPE_PLUGIN_RESTART`.
 7. **Incident: the agent's demo flow stopped running.** The first successful install wrote a settings.js without `flowFile`. The agent's original settings.js has `flowFile: 'flows.json'`. While I probed the env names (step 6), env changes restarted the agent's Node-RED 5.0.9, and it then used an empty `flows_lima-enebular.json`. mcp_demo stopped, although enebular still showed it as deployed and running. Fix 7be599f: the installer writes `flowFile: "flows.json"`. Recovery: install again with the fixed installer, then redeploy mcp_demo v5. Node-RED 5 also rewrote `.config.nodes.json`; the previous file is `.config.nodes.json.backup`.
@@ -83,6 +86,7 @@ Log delay: lines usually appear in `logs/filter` 30–60 s after they are printe
 See README, "Proposals for enebular". In short:
 - an official API and `x-source`;
 - document the reserved `ENEBULAR_` env prefix;
+- buffer and flush Node-RED stdout across restarts in enebular-agent (lines printed in the tens of seconds around a restart are lost: 17 of ~60 lines at 11:41 UTC, 18 at 11:45, 8 at 11:46, while the device journal has them all);
 - a reliable non-log status channel for agents, because `pubkey` and `cred-ack` currently depend on logs, which can drop lines;
 - an official, re-fetchable log window API;
 - exec user versus `node-red/` owner;

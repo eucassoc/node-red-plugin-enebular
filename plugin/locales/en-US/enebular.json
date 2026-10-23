@@ -152,7 +152,9 @@
     "noPubkey": "execution environment not ready / plugin not installed (credentials not delivered)",
     "keyChanged": "execution environment key changed - not delivered",
     "sending": "sending credentials (up to 5 min)",
-    "none": "no credentials"
+    "none": "no credentials",
+    "ackedLate": "done (confirmation arrived late)",
+    "lateWaiting": "waiting for late confirmation"
   },
   "install": {
     "title": "Install plugin: __name__",

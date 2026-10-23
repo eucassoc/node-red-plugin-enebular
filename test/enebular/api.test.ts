@@ -63,11 +63,16 @@ describe('api routes', () => {
     expect(calls[1]).toMatchObject({ method: 'GET', url: `${base}/projects/p1/flows/f1/versions` });
   });
 
-  it('getVersion GETs flows/:fid/versions/:vid and returns the flow', async () => {
-    const { client, calls } = setup({ assetItem: { sourceCode: { flow: [{ id: 'n', type: 't' }] } } });
-    const res = await api.getVersion(client, 'p1', 'f1', 'v1');
-    expect(calls[1]).toMatchObject({ method: 'GET', url: `${base}/projects/p1/flows/f1/versions/v1` });
-    expect(res).toEqual({ flow: [{ id: 'n', type: 't' }] });
+  it('getVersion finds the version in the paged version list (there is no GET versions/:vid)', async () => {
+    const pages: Record<string, unknown> = {
+      '1': { items: [{ id: 'v9', sourceCode: { flow: [] } }], size: 2, pageCount: 2, pageLen: 1 },
+      '2': { items: [{ id: 'v1', sourceCode: { flow: [{ id: 'n', type: 't' }] } }], size: 2, pageCount: 2, pageLen: 1 },
+    };
+    const f = fakeFetch((c) => (c.url.endsWith('/auth/login') ? { status: 200, body: { token: 't' } } : { status: 200, body: pages[new URL(c.url).searchParams.get('page') ?? ''] }));
+    const client = new EnebularClient(cfg, f.fetchImpl);
+    expect(await api.getVersion(client, 'p1', 'f1', 'v1')).toEqual({ flow: [{ id: 'n', type: 't' }] });
+    expect(f.calls.slice(1).map((c) => c.url)).toEqual([`${base}/projects/p1/flows/f1/versions?page=1`, `${base}/projects/p1/flows/f1/versions?page=2`]);
+    await expect(api.getVersion(client, 'p1', 'f1', 'nope')).rejects.toThrow(/not found/);
   });
 
   it('createFileVersion posts to assets/:aid/versions', async () => {
@@ -94,11 +99,19 @@ describe('api routes', () => {
     expect(s.calls[1]).toMatchObject({ method: 'GET', url: `${base}/projects/p1/execution-environment/agent` });
   });
 
-  it('getAgent GETs the agent and returns envVariables', async () => {
-    const { client, calls } = setup({ id: 'a1', envVariables: { A: '1' } });
+  it('getAgent unwraps device and lifts device.deviceInfo.envVariables', async () => {
+    const { client, calls } = setup({ device: { id: 'a1', flowIsRunning: true, deviceInfo: { envVariables: { A: '1' } } }, userAcl: {} });
     const res = await api.getAgent(client, 'p1', 'a1');
     expect(calls[1]).toMatchObject({ method: 'GET', url: `${base}/projects/p1/execution-environment/agent/a1` });
     expect(res.envVariables).toEqual({ A: '1' });
+    expect(res.id).toBe('a1');
+    expect(res.flowIsRunning).toBe(true);
+  });
+
+  it('getAgent returns {} when the agent has no env set yet, and throws on an unexpected shape', async () => {
+    expect((await api.getAgent(setup({ device: { id: 'a1', deviceInfo: {} } }).client, 'p1', 'a1')).envVariables).toEqual({});
+    await expect(api.getAgent(setup({ id: 'a1', envVariables: { A: '1' } }).client, 'p1', 'a1')).rejects.toThrow(/deviceInfo/);
+    await expect(api.getAgent(setup({ device: { id: 'a1', deviceInfo: { envVariables: [] } } }).client, 'p1', 'a1')).rejects.toThrow(/envVariables/);
   });
 
   it('putAgentEnv PUTs envVariables', async () => {

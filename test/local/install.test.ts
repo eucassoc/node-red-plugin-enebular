@@ -36,7 +36,7 @@ function setup(o: Opts) {
     if (c.method === "POST" && u.endsWith("/assets/AS1/versions")) return { status: 200, body: { id: "V1" } };
     if (c.method === "POST" && u.endsWith("/deploys/file")) { deployed = true; return { status: 200, body: {} }; }
     if (c.method === "DELETE" && u.endsWith("/assets/AS1")) return o.failDelete ? { status: 500, body: {} } : { status: 200, body: {} };
-    if (u.endsWith("/agent/A")) return { status: 200, body: { envVariables: { ...env } } };
+    if (u.endsWith("/agent/A")) return { status: 200, body: { device: { id: "A", deviceInfo: { envVariables: { ...env } } } } };
     if (c.method === "PUT" && u.endsWith("/agent/A/env-variables")) {
       env = { ...(c.body as any).envVariables };
       envPuts.push(env);

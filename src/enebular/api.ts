@@ -7,19 +7,19 @@ export type AgentRef = { id: string; deviceId: string; identifier: string; conne
 export type FlowSource = { flow: Node[]; packages: Record<string, string> };
 export type DeployArgs = { assetId: string; assetVersionId: string; targetIds: string[] };
 
-// Routes verified against production are listed in docs/probe-results.md (2026-10-21).
-// Routes marked UNVERIFIED come from the api.xlsx spec only; confirm them in Task 10.
+// Every route and response shape here was checked against production enebular with scripts/probe.ts
+// (2026-10-21 for mcp-enebular, 2026-10-23 for this plugin; see docs/e2e-results.md).
 
 const agentBase = (pid: string) => `/projects/${encodeURIComponent(pid)}/execution-environment/agent`;
 
 type SourceCodeResponse = { assetItem?: { sourceCode?: Record<string, unknown>; updatedAt?: string } };
 
-// UNVERIFIED: confirm in Task 10 (api.xlsx: GET /projects)
+/** Array of { id, title, projectRole, ... } (verified). */
 export function listProjects(c: EnebularClient) {
   return c.request<unknown>('GET', '/projects');
 }
 
-// UNVERIFIED: confirm in Task 10 (api.xlsx: GET /projects/:pid/flows)
+/** Array of { id, title, type: "flow", updatedAt, ... } (verified). */
 export function listFlows(c: EnebularClient, pid: string) {
   return c.request<unknown>('GET', `/projects/${encodeURIComponent(pid)}/flows`);
 }
@@ -42,25 +42,39 @@ export function putFlowSource(c: EnebularClient, pid: string, fid: string, src: 
   return c.request<unknown>('PUT', `/projects/${encodeURIComponent(pid)}/flows/${encodeURIComponent(fid)}/source`, { flow, packages: src.packages, credentialIds: [] });
 }
 
-export function listVersions(c: EnebularClient, pid: string, fid: string) {
-  return c.request<unknown>('GET', `/projects/${encodeURIComponent(pid)}/flows/${encodeURIComponent(fid)}/versions`);
-}
+export type VersionItem = { id: string; title?: string; comment?: string; version?: number; createdAt?: string; sourceCode?: { flow?: Node[] } };
+export type VersionPage = { items: VersionItem[]; size?: number; pageCount?: number; pageLen?: number };
 
-// UNVERIFIED: confirm in Task 10 (route and response shape assumed to mirror GET flows/:fid)
-export async function getVersion(c: EnebularClient, pid: string, fid: string, vid: string) {
-  const res = await c.request<SourceCodeResponse & { sourceCode?: { flow?: Node[] }; flow?: Node[] }>(
+/** { items: [{ id, title, comment, version, createdAt, sourceCode: { flow, ... } }], size, pageCount, pageLen } (verified; 10 per page). */
+export function listVersions(c: EnebularClient, pid: string, fid: string, page?: number) {
+  return c.request<VersionPage>(
     'GET',
-    `/projects/${encodeURIComponent(pid)}/flows/${encodeURIComponent(fid)}/versions/${encodeURIComponent(vid)}`,
+    `/projects/${encodeURIComponent(pid)}/flows/${encodeURIComponent(fid)}/versions`,
+    undefined,
+    page ? { page: String(page) } : undefined,
   );
-  const flow = res?.assetItem?.sourceCode?.flow ?? res?.sourceCode?.flow ?? res?.flow ?? [];
-  return { flow: flow as Node[] };
 }
 
+/**
+ * There is no GET .../versions/:vid (404, verified), but each item of the version list carries its sourceCode,
+ * so the version is looked up in the list, page by page.
+ */
+export async function getVersion(c: EnebularClient, pid: string, fid: string, vid: string) {
+  for (let page = 1; page <= 100; page++) {
+    const res = await listVersions(c, pid, fid, page);
+    const hit = (res?.items ?? []).find((v) => v?.id === vid);
+    if (hit) return { flow: (hit.sourceCode?.flow ?? []) as Node[] };
+    if (!res?.items?.length || page >= (res.pageCount ?? 1)) break;
+  }
+  throw new Error(`version ${vid} not found`);
+}
+
+/** Returns the new version { id, version, sourceCode, ... } (verified; an empty flow is rejected with 400). */
 export function createVersion(c: EnebularClient, pid: string, fid: string, title: string, description: string) {
   return c.request<{ id: string }>('POST', `/projects/${encodeURIComponent(pid)}/flows/${encodeURIComponent(fid)}/versions`, { title, description });
 }
 
-// UNVERIFIED: confirm in Task 10 (file assets use /assets/:aid/versions as in mcp-enebular; flows use /flows/:fid/versions)
+/** File assets version under /assets/:aid/versions (flows use /flows/:fid/versions); returns { id, version, ... } (verified). */
 export function createFileVersion(c: EnebularClient, pid: string, assetId: string, title: string, description: string) {
   return c.request<{ id: string }>('POST', `/projects/${encodeURIComponent(pid)}/assets/${encodeURIComponent(assetId)}/versions`, { title, description });
 }
@@ -70,11 +84,25 @@ export async function listAgents(c: EnebularClient, pid: string): Promise<AgentR
   return (Array.isArray(res) ? res : ((res as { items?: unknown[] })?.items ?? [])) as AgentRef[];
 }
 
-// UNVERIFIED: confirm in Task 10 (GET agent/:id is in the spec; the envVariables field in its response is assumed)
-export function getAgent(c: EnebularClient, pid: string, aid: string) {
-  return c.request<{ envVariables?: Record<string, string> } & Record<string, unknown>>('GET', `${agentBase(pid)}/${encodeURIComponent(aid)}`);
+export type AgentDetail = Record<string, unknown> & { id?: string; envVariables: Record<string, string>; flowIsRunning?: boolean };
+
+/**
+ * GET agent/:id returns { device: { id, status, deviceInfo: { envVariables?, ... }, flowIsRunning, deployStatus, ... }, userAcl }
+ * (verified). The env set lives at device.deviceInfo.envVariables and is absent while empty. Returns the device with
+ * envVariables lifted to the top. Throws if the response has no device/deviceInfo, so callers never PUT an env set
+ * built from a misread (that would erase the agent's other variables).
+ */
+export async function getAgent(c: EnebularClient, pid: string, aid: string): Promise<AgentDetail> {
+  const res = await c.request<{ device?: Record<string, unknown> }>('GET', `${agentBase(pid)}/${encodeURIComponent(aid)}`);
+  const d = res?.device;
+  const info = d?.deviceInfo as { envVariables?: Record<string, string> } | undefined;
+  if (!d || typeof d !== 'object' || !info || typeof info !== 'object') throw new Error('unexpected agent response: no device.deviceInfo');
+  const env = info.envVariables;
+  if (env !== undefined && (env === null || typeof env !== 'object' || Array.isArray(env))) throw new Error('unexpected agent response: envVariables is not an object');
+  return { ...d, envVariables: { ...(env ?? {}) } };
 }
 
+/** Replaces the whole env set (the agent removes names that are missing). Changing it restarts Node-RED on the agent. */
 export function putAgentEnv(c: EnebularClient, pid: string, aid: string, env: Record<string, string>) {
   return c.request<unknown>('PUT', `${agentBase(pid)}/${encodeURIComponent(aid)}/env-variables`, { envVariables: env });
 }
@@ -92,6 +120,7 @@ export function deployFlow(c: EnebularClient, pid: string, args: DeployArgs) {
   return c.request<unknown>('POST', `${agentBase(pid)}/deploys/flow`, args);
 }
 
+/** { deploys: [{ id, assetId, assetVersionId, status: "deployed" | ..., actionType, createdAt, updateTs, ... }] }, newest first (verified). */
 export function getAgentDeploys(c: EnebularClient, pid: string, aid: string) {
   return c.request<unknown>('GET', `${agentBase(pid)}/${encodeURIComponent(aid)}/deploys`);
 }
@@ -101,8 +130,8 @@ export function deployFile(c: EnebularClient, pid: string, args: DeployArgs) {
 }
 
 /**
- * Upload a file to enebular's storage and create a file asset, as the web UI does (verified except exec).
- * UNVERIFIED: confirm in Task 10 — the exec / execConfig field names follow the agent's file-asset.js.
+ * Upload a file to enebular's storage and create a file asset, as the web UI does (verified). The server stores
+ * fileTypeConfig.exec / execConfig as sent; the agent's file-asset.js reads them (exec runs after install).
  */
 export async function uploadFileAsset(
   c: EnebularClient,
@@ -147,7 +176,7 @@ export async function uploadFileAsset(
   return { assetId: id };
 }
 
-// UNVERIFIED: confirm in Task 10 (api.xlsx: /projects/:pid/assets/:aid; DELETE method assumed)
+/** DELETE /projects/:pid/assets/:aid (verified: empty 200; the asset disappears from GET /projects/:pid/assets). */
 export function deleteAsset(c: EnebularClient, pid: string, aid: string) {
   return c.request<unknown>('DELETE', `/projects/${encodeURIComponent(pid)}/assets/${encodeURIComponent(aid)}`);
 }

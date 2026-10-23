@@ -10,30 +10,36 @@ export type Job = {
   perAgent: Record<string, AgentJobState>;
 };
 
-// UNVERIFIED: confirm in Task 10. Assumed shape of GET .../:aid/deploys: an array (or { items: [...] })
-// of entries { assetVersionId: string, status: string }. The entry for our version decides.
-const DONE = new Set(["succeeded", "success", "completed", "done", "deployed"]);
-const FAILED = new Set(["failed", "failure", "error", "errored"]);
+// GET .../agent/:aid/deploys returns { deploys: [{ id, assetVersionId, status, actionType, createdAt, updateTs, ... }] }
+// (verified). A finished deploy has status "deployed"; enebular's API sheet shows "fail" for a failed one.
+// The same version can be deployed more than once, so only entries created at or after `sinceMs` count,
+// and the newest of them decides.
+const DONE = new Set(["deployed"]);
+const FAILED = new Set(["fail", "failed"]);
 
-function entryFor(res: unknown, versionId: string): { status: string } | undefined {
-  const list = Array.isArray(res) ? res : ((res as { items?: unknown[] } | null)?.items ?? []);
-  if (!Array.isArray(list)) return undefined;
+function entryFor(res: unknown, versionId: string, sinceMs: number): { status: string } | undefined {
+  const r = res as { deploys?: unknown } | null;
+  const list = Array.isArray(r?.deploys) ? r.deploys : [];
+  let best: { status: string; at: number } | undefined;
   for (const e of list as Record<string, any>[]) {
-    const v = e?.assetVersionId ?? e?.assetVersion?.id;
-    if (v === versionId) return { status: String(e.status ?? "").toLowerCase() };
+    if (e?.assetVersionId !== versionId) continue;
+    const at = Date.parse(String(e.createdAt ?? ""));
+    if (!Number.isFinite(at) || at < sinceMs) continue;
+    if (!best || at > best.at) best = { status: String(e.status ?? "").toLowerCase(), at };
   }
-  return undefined;
+  return best;
 }
-// UNVERIFIED: confirm in Task 10
-export function isDeployDone(res: unknown, versionId: string): boolean {
-  const e = entryFor(res, versionId);
+export function isDeployDone(res: unknown, versionId: string, sinceMs = 0): boolean {
+  const e = entryFor(res, versionId, sinceMs);
   return !!e && DONE.has(e.status);
 }
-// UNVERIFIED: confirm in Task 10
-export function isDeployFailed(res: unknown, versionId: string): boolean {
-  const e = entryFor(res, versionId);
+export function isDeployFailed(res: unknown, versionId: string, sinceMs = 0): boolean {
+  const e = entryFor(res, versionId, sinceMs);
   return !!e && FAILED.has(e.status);
 }
+
+// enebular's clock and ours differ a little; accept deploy records slightly older than our request.
+const CLOCK_SLACK_MS = 60_000;
 
 export type DeployOpts = {
   pollMs?: number;
@@ -81,14 +87,15 @@ export class DeployService {
     try {
       const pid = this.s.config().projectId;
       if (!pid) throw new Error("no project selected");
+      const since = this.now() - CLOCK_SLACK_MS;
       await deployFlow(this.s.client(), pid, { assetId: fid, assetVersionId: versionId, targetIds: agentIds });
       const deadline = this.now() + this.timeoutMs;
       const waiting = new Set(agentIds);
       while (waiting.size) {
         for (const a of [...waiting]) {
           const res = await getAgentDeploys(this.s.client(), pid, a);
-          if (isDeployDone(res, versionId)) { job.perAgent[a].deploy = "done"; waiting.delete(a); }
-          else if (isDeployFailed(res, versionId)) { job.perAgent[a].deploy = "failed"; waiting.delete(a); }
+          if (isDeployDone(res, versionId, since)) { job.perAgent[a].deploy = "done"; waiting.delete(a); }
+          else if (isDeployFailed(res, versionId, since)) { job.perAgent[a].deploy = "failed"; waiting.delete(a); }
         }
         if (!waiting.size) break;
         if (this.now() >= deadline) {

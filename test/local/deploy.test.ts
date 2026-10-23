@@ -15,18 +15,29 @@ const P = "[enebular-plugin] ";
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "enb-")); });
 
-// Assumed (UNVERIFIED) deploy status shape: array (or {items}) of { assetVersionId, status }.
-const dep = (status: string, v = "V1") => ({ assetVersionId: v, status });
+// Real shape of GET .../agent/:aid/deploys (verified): { deploys: [{ id, assetVersionId, status, createdAt, ... }] }.
+const LATER = "2100-01-01T00:00:00.000Z";
+const dep = (status: string, v = "V1", createdAt = LATER) => ({ id: `d-${status}-${v}`, assetVersionId: v, status, actionType: "deviceStateFlow", createdAt });
+const deps = (...d: ReturnType<typeof dep>[]) => ({ deploys: d });
 
-describe("isDeployDone / isDeployFailed (assumed shape)", () => {
+describe("isDeployDone / isDeployFailed", () => {
   it("matches by version id and status", () => {
-    expect(isDeployDone([dep("succeeded")], "V1")).toBe(true);
-    expect(isDeployDone({ items: [dep("completed")] }, "V1")).toBe(true);
-    expect(isDeployDone([dep("succeeded", "V0")], "V1")).toBe(false);
-    expect(isDeployDone([dep("deploying")], "V1")).toBe(false);
+    expect(isDeployDone(deps(dep("deployed")), "V1")).toBe(true);
+    expect(isDeployDone(deps(dep("deployed", "V0")), "V1")).toBe(false);
+    expect(isDeployDone(deps(dep("deploying")), "V1")).toBe(false);
     expect(isDeployDone(null, "V1")).toBe(false);
-    expect(isDeployFailed([dep("failed")], "V1")).toBe(true);
-    expect(isDeployFailed([dep("succeeded")], "V1")).toBe(false);
+    expect(isDeployDone([dep("deployed")], "V1")).toBe(false); // not the real shape
+    expect(isDeployFailed(deps(dep("fail")), "V1")).toBe(true);
+    expect(isDeployFailed(deps(dep("deployed")), "V1")).toBe(false);
+  });
+  it("ignores deploys of the same version made before `since`, and the newest entry decides", () => {
+    const since = Date.parse("2026-10-23T00:00:00Z");
+    const old = dep("deployed", "V1", "2026-10-22T00:00:00.000Z");
+    expect(isDeployDone(deps(old), "V1", since)).toBe(false);
+    const newer = dep("fail", "V1", "2026-10-23T00:00:05.000Z");
+    const newest = dep("deployed", "V1", "2026-10-23T00:00:09.000Z");
+    expect(isDeployDone(deps(newest, newer, old), "V1", since)).toBe(true);
+    expect(isDeployFailed(deps(newer, old), "V1", since)).toBe(true);
   });
 });
 
@@ -41,7 +52,7 @@ function setup(deploysFor: (aid: string, n: number) => unknown, opts: { failDepl
     if (c.method === "POST" && c.url.endsWith("/deploys/flow")) return opts.failDeploy ? { status: 500, body: {} } : { status: 200, body: {} };
     const [aid, rest] = (c.url.split(base)[1] ?? "").split("/");
     if (rest === "deploys") return { status: 200, body: deploysFor(aid, ++polls[aid]) };
-    if (c.method === "GET" && rest === undefined) return { status: 200, body: { envVariables: { ...envs[aid] } } };
+    if (c.method === "GET" && rest === undefined) return { status: 200, body: { device: { id: aid, deviceInfo: { envVariables: { ...envs[aid] } } } } };
     if (c.method === "PUT") { envs[aid] = { ...(c.body as any).envVariables }; return { status: 200, body: {} }; }
     if (rest === "logs") {
       const events: any[] = [{ message: `${P}pubkey ${keyPairs[aid].publicKey}`, timestamp: 1 }];
@@ -71,7 +82,7 @@ const settle = async (svc: DeployService, id: string) => {
 
 describe("DeployService", () => {
   it("deploy job runs handoff per agent with its own overrides", async () => {
-    const t = setup((_a, n) => [dep(n < 2 ? "deploying" : "succeeded")]);
+    const t = setup((_a, n) => deps(dep(n < 2 ? "deploying" : "deployed")));
     await t.session.login("a@b.c", "pw");
     t.session.setProject("P1");
     t.vault.setShared("F1", { n1: { password: "shared" } });
@@ -91,7 +102,7 @@ describe("DeployService", () => {
     expect(t.envs.B).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
   });
   it("failed deploy skips handoff for that agent", async () => {
-    const t = setup((a) => [dep(a === "A" ? "failed" : "succeeded")]);
+    const t = setup((a) => deps(dep(a === "A" ? "fail" : "deployed")));
     await t.session.login("a@b.c", "pw");
     t.session.setProject("P1");
     const job = await settle(t.svc, t.svc.start("F1", "V1", ["A", "B"]));
@@ -100,20 +111,20 @@ describe("DeployService", () => {
     expect(job.perAgent.B.cred).toBe("acked");
   });
   it("deploy timeout and API failure", async () => {
-    const t = setup(() => [dep("deploying")]);
+    const t = setup(() => deps(dep("deploying")));
     await t.session.login("a@b.c", "pw");
     t.session.setProject("P1");
     const job = await settle(t.svc, t.svc.start("F1", "V1", ["A"]));
     expect(job.state).toBe("failed");
     expect(job.perAgent.A).toEqual({ deploy: "timeout", cred: "skipped" });
-    const t2 = setup(() => [], { failDeploy: true });
+    const t2 = setup(() => deps(), { failDeploy: true });
     await t2.session.login("a@b.c", "pw");
     t2.session.setProject("P1");
     const j2 = await settle(t2.svc, t2.svc.start("F1", "V1", ["A"]));
     expect(j2.state).toBe("failed");
   });
   it("incomplete when a handoff is not acked", async () => {
-    const t = setup(() => [dep("succeeded")]);
+    const t = setup(() => deps(dep("deployed")));
     await t.session.login("a@b.c", "pw");
     t.session.setProject("P1");
     const orig = t.svc as any;
@@ -123,12 +134,12 @@ describe("DeployService", () => {
     expect(job.perAgent.B.cred).toBe("timeout");
   });
   it("rejects invalid agent ids before any request", () => {
-    const t = setup(() => []);
+    const t = setup(() => deps());
     expect(() => t.svc.start("F1", "V1", ["A", "../x"])).toThrow(/invalid agentId/);
     expect(t.f.calls).toHaveLength(0);
   });
   it("unknown job id", () => {
-    const t = setup(() => []);
+    const t = setup(() => deps());
     expect(t.svc.job("nope")).toBeUndefined();
   });
 });

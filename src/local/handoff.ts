@@ -14,7 +14,7 @@ const REMOVE_RETRY_MS = 1000;
 const ID = /^[A-Za-z0-9_-]+$/;
 
 /**
- * Normalizes an agent log timestamp to epoch ms. The real format is unverified (Task 10), so accept
+ * Normalizes an agent log timestamp to epoch ms. enebular returns epoch-ms numbers (verified); also accept
  * seconds or ms numbers, numeric strings and ISO strings; anything unparsable returns undefined.
  */
 export function logTimeMs(t: unknown): number | undefined {
@@ -111,18 +111,13 @@ export class AgentKeys {
   }
 }
 
-export type HandoffResult = "acked" | "timeout" | "no-pubkey" | "key-changed" | "flow-disabled";
+export type HandoffResult = "acked" | "timeout" | "no-pubkey" | "key-changed";
 export type HandoffOpts = {
   timeoutMs?: number;
   pollMs?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 };
-
-// UNVERIFIED: confirm field in Task 10
-function flowDisabled(agent: Record<string, unknown>): boolean {
-  return agent.flowEnabled === false;
-}
 
 export class Handoff {
   private readonly timeoutMs: number;
@@ -149,8 +144,9 @@ export class Handoff {
     if (!key) return "no-pubkey";
     if (key.keyChanged) return "key-changed";
     const c = this.s.client();
+    // GET agent/:id has no "flow enabled" flag (verified; flowIsRunning only says whether Node-RED runs right now),
+    // so a disabled flow is not detected up front: the ack then times out and the credential is still removed (R3).
     const agent = await getAgent(c, pid, agentId);
-    if (flowDisabled(agent)) return "flow-disabled";
 
     const sentAt = this.now();
     const plain = Buffer.from(JSON.stringify({ flowId, sentAt, creds: this.vault.resolveFor(flowId, agentId) }), "utf8");
@@ -160,7 +156,7 @@ export class Handoff {
 
     // The PUT may have been applied server-side even if it threw, so on failure still remove, then rethrow (R4).
     try {
-      await putAgentEnv(c, pid, agentId, { ...(agent.envVariables ?? {}), [ENV_MARK]: "1", [ENV_CRED]: bundle });
+      await putAgentEnv(c, pid, agentId, { ...agent.envVariables, [ENV_MARK]: "1", [ENV_CRED]: bundle });
     } catch (putErr) {
       try {
         await this.removeCred(pid, agentId);
@@ -191,7 +187,7 @@ export class Handoff {
     for (let i = 0; i < REMOVE_ATTEMPTS; i++) {
       try {
         const c = this.s.client();
-        const cur = (await getAgent(c, pid, agentId)).envVariables ?? {};
+        const cur = (await getAgent(c, pid, agentId)).envVariables;
         const { [ENV_CRED]: _drop, ...rest } = cur;
         await putAgentEnv(c, pid, agentId, { ...rest, [ENV_MARK]: "1" });
         return;

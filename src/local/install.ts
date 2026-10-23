@@ -164,7 +164,7 @@ export class InstallService {
   /** Makes the agent restart Node-RED by changing its env set. Returns true if ENEBULAR_PLUGIN_RESTART was added. */
   private async triggerRestart(pid: string, agentId: string, at: number): Promise<boolean> {
     const c = this.s.client();
-    const env = (await getAgent(c, pid, agentId)).envVariables ?? {};
+    const env = (await getAgent(c, pid, agentId)).envVariables;
     if (env[ENV_MARK] === undefined) {
       await putAgentEnv(c, pid, agentId, { ...env, [ENV_MARK]: "1" });
       return false;
@@ -178,7 +178,7 @@ export class InstallService {
     for (let i = 0; i < DELETE_ATTEMPTS; i++) {
       try {
         const c = this.s.client();
-        const cur = (await getAgent(c, pid, agentId)).envVariables ?? {};
+        const cur = (await getAgent(c, pid, agentId)).envVariables;
         const { [ENV_RESTART]: _drop, ...rest } = cur;
         await putAgentEnv(c, pid, agentId, { ...rest, [ENV_MARK]: "1" }); // never empty: the marker always stays
         return;

@@ -14,7 +14,7 @@ let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "enb-")); });
 
 export type World = ReturnType<typeof world>;
-export function world(opts: { env?: Record<string, string>; agentExtra?: Record<string, unknown>; ackMode?: "match" | "never" | "wrong-sentAt"; failPut?: number[]; failLogsWhileCred?: boolean; dir: string }) {
+export function world(opts: { env?: Record<string, string>; agentExtra?: Record<string, unknown>; agentShape?: "legacy"; ackMode?: "match" | "never" | "wrong-sentAt"; failPut?: number[]; failLogsWhileCred?: boolean; dir: string }) {
   const kp = generateKeyPair();
   const state = {
     env: { ...(opts.env ?? {}) } as Record<string, string>,
@@ -30,7 +30,8 @@ export function world(opts: { env?: Record<string, string>; agentExtra?: Record<
     const m = c.url.split(base)[1];
     if (!m) return { status: 404, body: {} };
     const [aid, rest] = m.split("/");
-    if (c.method === "GET" && rest === undefined) return { status: 200, body: { id: aid, envVariables: { ...state.env }, ...(opts.agentExtra ?? {}) } };
+    if (c.method === "GET" && rest === undefined && opts.agentShape === "legacy") return { status: 200, body: { id: aid, envVariables: { ...state.env } } };
+    if (c.method === "GET" && rest === undefined) return { status: 200, body: { device: { id: aid, status: "connected", deviceInfo: { ...(Object.keys(state.env).length ? { envVariables: { ...state.env } } : {}) }, ...(opts.agentExtra ?? {}) } } };
     if (c.method === "PUT" && rest === "env-variables") {
       state.putCount++;
       if (opts.failPut?.includes(state.putCount)) return { status: 500, body: {} };
@@ -236,14 +237,18 @@ describe("Handoff", () => {
     expect(w.state.putCount).toBe(4);
     expect(w.state.env).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
   });
-  it("flow-disabled only when an explicit flag is false", async () => {
-    const off = world({ dir, agentExtra: { flowEnabled: false } });
-    await ready(off);
-    expect(await off.handoff.send("F1", "A1")).toBe("flow-disabled");
-    expect(off.state.putCount).toBe(0);
-    const d2 = mkdtempSync(join(tmpdir(), "enb-"));
-    const on = world({ dir: d2, agentExtra: { flowEnabled: true } });
-    await ready(on);
-    expect(await on.handoff.send("F1", "A1")).toBe("acked");
+  it("keeps the agent's other env variables (read from device.deviceInfo.envVariables)", async () => {
+    const w = world({ dir, env: { MQTT_HOST: "h", ENEBULAR_PLUGIN: "1" } });
+    await ready(w);
+    expect(await w.handoff.send("F1", "A1")).toBe("acked");
+    expect(w.state.puts[0]).toMatchObject({ MQTT_HOST: "h", ENEBULAR_PLUGIN: "1" });
+    expect(w.state.puts[0]).toHaveProperty("ENEBULAR_PLUGIN_CRED");
+    expect(w.state.env).toEqual({ MQTT_HOST: "h", ENEBULAR_PLUGIN: "1" });
+  });
+  it("does not send when the agent response has an unexpected shape", async () => {
+    const w = world({ dir, agentShape: "legacy" });
+    await ready(w);
+    await expect(w.handoff.send("F1", "A1")).rejects.toThrow(/deviceInfo/);
+    expect(w.state.putCount).toBe(0);
   });
 });

@@ -121,17 +121,16 @@ const server = http.createServer(async (req, res) => {
   if ((x = p.match(new RegExp(`^/projects/${PID}/flows/(\\w+)/versions$`)))) {
     const f = flows[x[1]];
     if (!f) return json(res, 404, { message: "no such flow" });
-    if (m === "GET") return json(res, 200, versions[x[1]].map(({ id, title, description, createdAt }) => ({ id, title, description, createdAt })));
+    // Real shape: paged list whose items carry the sourceCode (there is no GET versions/:vid).
+    if (m === "GET") {
+      const items = versions[x[1]].map(({ id, title, description, createdAt, flow, packages }, i) => ({ id, title, comment: description, version: i + 1, createdAt, sourceCode: { flow, packages, credentialIds: [] } })).reverse();
+      return json(res, 200, { items, size: items.length, pageCount: 1, pageLen: 10 });
+    }
     if (m === "POST") {
       const v = { id: `v${versions[x[1]].length + 1}`, title: body.title, description: body.description ?? "", createdAt: new Date().toISOString(), flow: structuredClone(f.flow), packages: f.packages };
       versions[x[1]].push(v);
       return json(res, 200, { id: v.id });
     }
-  }
-  if ((x = p.match(new RegExp(`^/projects/${PID}/flows/(\\w+)/versions/(\\w+)$`))) && m === "GET") {
-    const v = (versions[x[1]] || []).find((i) => i.id === x[2]);
-    if (!v) return json(res, 404, { message: "no such version" });
-    return json(res, 200, { assetItem: { id: v.id, sourceCode: { flow: v.flow, packages: v.packages } } });
   }
 
   const ag = `/projects/${PID}/execution-environment/agent`;
@@ -140,9 +139,9 @@ const server = http.createServer(async (req, res) => {
     for (const id of body.targetIds || []) {
       const a = agents[id];
       if (!a) continue;
-      const d = { assetVersionId: body.assetVersionId, status: "in_progress" };
-      a.deploys.push(d);
-      setTimeout(() => { d.status = "succeeded"; }, 3000);
+      const d = { id: randomBytes(6).toString("hex"), assetId: body.assetId, assetVersionId: body.assetVersionId, status: "progress", actionType: "deviceStateFlow", createdAt: new Date().toISOString() };
+      a.deploys.unshift(d);
+      setTimeout(() => { d.status = "deployed"; }, 3000);
     }
     return json(res, 200, { ok: true });
   }
@@ -157,9 +156,12 @@ const server = http.createServer(async (req, res) => {
   if ((x = p.match(new RegExp(`^${ag}/(\\w+)(/\\w[\\w-]*)?$`)))) {
     const a = agents[x[1]];
     if (!a) return json(res, 404, { message: "no such agent" });
-    if (m === "GET" && !x[2]) return json(res, 200, { ...publicAgent(a), envVariables: a.envVariables });
+    if (m === "GET" && !x[2]) {
+      const deviceInfo = Object.keys(a.envVariables).length ? { envVariables: a.envVariables } : {};
+      return json(res, 200, { device: { ...publicAgent(a), deviceInfo }, userAcl: {} });
+    }
     if (m === "GET" && x[2] === "/logs") return json(res, 200, { logEventsInfo: { events: a.logs } });
-    if (m === "GET" && x[2] === "/deploys") return json(res, 200, a.deploys);
+    if (m === "GET" && x[2] === "/deploys") return json(res, 200, { deploys: a.deploys });
     if (m === "PUT" && x[2] === "/env-variables") {
       const prev = a.envVariables;
       a.envVariables = body.envVariables ?? {};

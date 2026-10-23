@@ -65,6 +65,12 @@ done
 NR="$AGENT_ROOT_FOUND/node-red"
 CFG="$NR/.node-red-config"
 
+# The agent runs exec assets as its run user (not root): every path the swap writes must be writable by it.
+STEP="node-red not writable by $(id -un 2>/dev/null || echo "uid $(id -u)")"
+for p in "$NR" "$NR/node_modules" "$NR/package.json" "$NR/package-lock.json" "$CFG" "$CFG/settings.js"; do
+  if [ -e "$p" ] && [ ! -w "$p" ]; then exit 1; fi
+done
+
 # 2. Backup
 STEP="backup"
 BACKUP="$NR/.enebular-backup-$(date +%Y%m%d-%H%M%S)-$$"

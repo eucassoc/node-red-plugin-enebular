@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, renameSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -183,5 +183,63 @@ describe("install.sh", () => {
     const r = run({ AGENT_ROOT: root + "/nowhere" });
     expect(r.code).toBe(1);
     expect(r.out).toContain("install-fail agent root not found");
+  });
+  it("fails up front when node-red/ is not writable by the run user, touching nothing", () => {
+    chmodSync(nr(), 0o555);
+    try {
+      const r = run();
+      expect(r.code).toBe(1);
+      expect(r.out).toMatch(/\[enebular-plugin\] install-fail node-red not writable by \S+/);
+      expect(readdirSync(nr()).filter((n) => n.startsWith(".enebular-"))).toEqual([]);
+      expect(readFileSync(join(nr(), "node_modules/.bin/node-red"), "utf8")).toBe("OLD");
+    } finally {
+      chmodSync(nr(), 0o755);
+    }
+    // also when only a file the swap replaces is read-only
+    chmodSync(join(nr(), "package.json"), 0o444);
+    const r2 = run();
+    expect(r2.out).toContain("install-fail node-red not writable by");
+    expect(readdirSync(nr()).filter((n) => n.startsWith(".enebular-"))).toEqual([]);
+  });
+
+  // R12: enebular re-runs a failed file deploy (up to 3 runs), and a user may install again.
+  it("is idempotent: a re-run after success ends installed again with install-ok", () => {
+    const a = run();
+    const b = run();
+    for (const r of [a, b]) {
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("[enebular-plugin] install-ok 0.1.0");
+      expect(r.out).not.toContain("install-fail");
+    }
+    expect(readFileSync(join(nr(), "node_modules/.bin/node-red"), "utf8")).toBe("NEW\n");
+    expect(JSON.parse(readFileSync(join(nr(), "package.json"), "utf8")).dependencies["node-red"]).toBe("5.0.9");
+    expect(readFileSync(join(nr(), ".node-red-config/settings.js"), "utf8")).toContain('role: "agent"');
+    expect(existsSync(join(nr(), ".enebular-staging"))).toBe(false);
+    const olds = readdirSync(nr()).filter((n) => n.startsWith(".enebular-backup-")).map((b) => readFileSync(join(nr(), b, "node_modules/.bin/node-red"), "utf8"));
+    expect(olds.sort()).toEqual(["NEW\n", "OLD"]); // the original runtime is still kept
+  });
+
+  it("is idempotent: re-runs after a failed run and after a killed run end consistent", () => {
+    // failed run (rolled back) -> re-run succeeds
+    const f = run({ FAKE_NPM_FAIL: "1" });
+    expect(f.out).toContain("install-fail npm install");
+    expect(readFileSync(join(nr(), "node_modules/.bin/node-red"), "utf8")).toBe("OLD");
+    // a run killed mid-swap (no trap): staging left behind, node_modules already moved into a backup
+    mkdirSync(join(nr(), ".enebular-staging/node_modules"), { recursive: true });
+    writeFileSync(join(nr(), ".enebular-staging/junk"), "x");
+    mkdirSync(join(nr(), ".enebular-backup-killed"));
+    renameSync(join(nr(), "node_modules"), join(nr(), ".enebular-backup-killed/node_modules"));
+    const r = run();
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("[enebular-plugin] install-ok 0.1.0");
+    expect(readFileSync(join(nr(), "node_modules/.bin/node-red"), "utf8")).toBe("NEW\n");
+    expect(existsSync(join(nr(), ".enebular-staging"))).toBe(false);
+    expect(readFileSync(join(nr(), ".enebular-backup-killed/node_modules/.bin/node-red"), "utf8")).toBe("OLD");
+    // and a failing re-run on top of that still rolls back to the installed state with install-fail
+    const g = run({ FAKE_NPM_FAIL: "1" });
+    expect(g.code).toBe(1);
+    expect(g.out).toContain("install-fail npm install");
+    expect(readFileSync(join(nr(), "node_modules/.bin/node-red"), "utf8")).toBe("NEW\n");
+    expect(readFileSync(join(nr(), ".node-red-config/settings.js"), "utf8")).toContain('role: "agent"');
   });
 });

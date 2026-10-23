@@ -40,10 +40,10 @@ export function world(opts: { env?: Record<string, string>; agentExtra?: Record<
       return { status: 200, body: {} };
     }
     if (c.method === "GET" && rest === "logs") {
-      if (opts.failLogsWhileCred && state.env.ENEBULAR_PLUGIN_CRED) return { status: 500, body: {} };
+      if (opts.failLogsWhileCred && state.env.NRPE_PLUGIN_CRED) return { status: 500, body: {} };
       const events: { message: string; timestamp: number }[] = [];
       if (state.pubkey) events.push({ message: `${P}pubkey ${state.pubkey}`, timestamp: 1 });
-      const sealed = state.env.ENEBULAR_PLUGIN_CRED;
+      const sealed = state.env.NRPE_PLUGIN_CRED;
       if (sealed && sealed !== "stale" && opts.ackMode !== "never") {
         const body = JSON.parse(open(kp.privateKey, sealed, fingerprint(kp.publicKey)).toString());
         state.opened.push(body);
@@ -143,10 +143,12 @@ describe("Handoff", () => {
     w.vault.setShared("F1", { n1: { password: "s3cret" } });
     expect(await w.handoff.send("F1", "A1")).toBe("acked");
     expect(w.state.puts).toHaveLength(2);
-    expect(w.state.puts[0].ENEBULAR_PLUGIN_CRED).toBeTruthy();
-    expect(w.state.puts[0].ENEBULAR_PLUGIN).toBe("1");
-    expect(w.state.puts[1]).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
-    expect(w.state.puts[1].ENEBULAR_PLUGIN).toBe("1");
+    expect(w.state.puts[0].NRPE_PLUGIN_CRED).toBeTruthy();
+    expect(w.state.puts[0].NRPE_PLUGIN).toBe("1");
+    expect(w.state.puts[1]).not.toHaveProperty("NRPE_PLUGIN_CRED");
+    expect(w.state.puts[1].NRPE_PLUGIN).toBe("1");
+    // enebular answers 400 to any env name starting with ENEBULAR_ (verified)
+    for (const p of w.state.puts) expect(Object.keys(p).filter((k) => k.startsWith("ENEBULAR_"))).toEqual([]);
     const body = w.state.opened[0];
     // R11: the ack poll asks logs/filter for [sentAt - 60 s, now]
     const q = w.f.calls.filter((c) => c.url.includes("/logs/filter?")).map((c) => new URL(c.url).searchParams);
@@ -163,7 +165,7 @@ describe("Handoff", () => {
     await ready(w);
     expect(await w.handoff.send("F1", "A1")).toBe("timeout");
     expect(w.state.puts).toHaveLength(2);
-    expect(w.state.puts[1]).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
+    expect(w.state.puts[1]).not.toHaveProperty("NRPE_PLUGIN_CRED");
     expect(w.sleeps.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(60_000 + 15_000);
   });
   it("an ack for another sentAt does not count", async () => {
@@ -194,10 +196,10 @@ describe("Handoff", () => {
     expect(w.state.puts[1].FOO).toBe("bar");
   });
   it("removal picks up env changes made in the meantime and drops a stale cred", async () => {
-    const w = world({ dir, env: { FOO: "bar", ENEBULAR_PLUGIN_CRED: "stale" } });
+    const w = world({ dir, env: { FOO: "bar", NRPE_PLUGIN_CRED: "stale" } });
     await ready(w);
     await w.handoff.send("F1", "A1");
-    expect(w.state.puts[1]).toEqual({ FOO: "bar", ENEBULAR_PLUGIN: "1" });
+    expect(w.state.puts[1]).toEqual({ FOO: "bar", NRPE_PLUGIN: "1" });
   });
   it("bundle too large throws before any PUT", async () => {
     const w = world({ dir });
@@ -211,7 +213,7 @@ describe("Handoff", () => {
     await ready(w);
     await expect(w.handoff.send("F1", "A1")).rejects.toThrow();
     expect(w.state.puts).toHaveLength(2);
-    expect(w.state.puts[1]).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
+    expect(w.state.puts[1]).not.toHaveProperty("NRPE_PLUGIN_CRED");
   });
   it("first PUT failure still attempts removal and propagates the original error", async () => {
     const w = world({ dir, failPut: [1] });
@@ -219,7 +221,7 @@ describe("Handoff", () => {
     await expect(w.handoff.send("F1", "A1")).rejects.toThrow(/500|fail/i);
     expect(w.state.putCount).toBe(2);
     expect(w.state.puts).toHaveLength(1);
-    expect(w.state.puts[0]).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
+    expect(w.state.puts[0]).not.toHaveProperty("NRPE_PLUGIN_CRED");
   });
   it("first PUT and removal both failing surfaces both errors", async () => {
     const w = world({ dir, failPut: [1, 2, 3, 4] });
@@ -240,15 +242,15 @@ describe("Handoff", () => {
     await ready(w);
     expect(await w.handoff.send("F1", "A1")).toBe("acked");
     expect(w.state.putCount).toBe(4);
-    expect(w.state.env).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
+    expect(w.state.env).not.toHaveProperty("NRPE_PLUGIN_CRED");
   });
   it("keeps the agent's other env variables (read from device.deviceInfo.envVariables)", async () => {
-    const w = world({ dir, env: { MQTT_HOST: "h", ENEBULAR_PLUGIN: "1" } });
+    const w = world({ dir, env: { MQTT_HOST: "h", NRPE_PLUGIN: "1" } });
     await ready(w);
     expect(await w.handoff.send("F1", "A1")).toBe("acked");
-    expect(w.state.puts[0]).toMatchObject({ MQTT_HOST: "h", ENEBULAR_PLUGIN: "1" });
-    expect(w.state.puts[0]).toHaveProperty("ENEBULAR_PLUGIN_CRED");
-    expect(w.state.env).toEqual({ MQTT_HOST: "h", ENEBULAR_PLUGIN: "1" });
+    expect(w.state.puts[0]).toMatchObject({ MQTT_HOST: "h", NRPE_PLUGIN: "1" });
+    expect(w.state.puts[0]).toHaveProperty("NRPE_PLUGIN_CRED");
+    expect(w.state.env).toEqual({ MQTT_HOST: "h", NRPE_PLUGIN: "1" });
   });
   it("does not send when the agent response has an unexpected shape", async () => {
     const w = world({ dir, agentShape: "legacy" });

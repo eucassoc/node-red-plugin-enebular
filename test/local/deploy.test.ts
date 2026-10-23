@@ -57,7 +57,7 @@ function setup(deploysFor: (aid: string, n: number) => unknown, opts: { failDepl
     if (c.method === "PUT") { envs[aid] = { ...(c.body as any).envVariables }; return { status: 200, body: {} }; }
     if (rest === "logs") {
       const events: any[] = [{ message: `${P}pubkey ${keyPairs[aid].publicKey}`, timestamp: 1 }];
-      const sealed = envs[aid].ENEBULAR_PLUGIN_CRED;
+      const sealed = envs[aid].NRPE_PLUGIN_CRED;
       if (sealed) {
         const body = JSON.parse(open(keyPairs[aid].privateKey, sealed, fingerprint(keyPairs[aid].publicKey)).toString());
         opened[aid] = body;
@@ -99,8 +99,8 @@ describe("DeployService", () => {
     expect(t.opened.B.creds.n1.password).toBe("bee");
     const dc = t.f.calls.find((c) => c.url.endsWith("/deploys/flow"))!;
     expect(dc.body).toEqual({ assetId: "F1", assetVersionId: "V1", targetIds: ["A", "B"] });
-    expect(t.envs.A).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
-    expect(t.envs.B).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
+    expect(t.envs.A).not.toHaveProperty("NRPE_PLUGIN_CRED");
+    expect(t.envs.B).not.toHaveProperty("NRPE_PLUGIN_CRED");
   });
   it("failed deploy skips handoff for that agent", async () => {
     const t = setup((a) => deps(dep(a === "A" ? "fail" : "deployed")));

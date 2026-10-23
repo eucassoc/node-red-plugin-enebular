@@ -124,11 +124,11 @@ describe('api routes', () => {
 
   it('putAgentEnv PUTs envVariables', async () => {
     const { client, calls } = setup();
-    await api.putAgentEnv(client, 'p1', 'a1', { ENEBULAR_PLUGIN: '1' });
+    await api.putAgentEnv(client, 'p1', 'a1', { NRPE_PLUGIN: '1' });
     expect(calls[1]).toMatchObject({
       method: 'PUT',
       url: `${base}/projects/p1/execution-environment/agent/a1/env-variables`,
-      body: { envVariables: { ENEBULAR_PLUGIN: '1' } },
+      body: { envVariables: { NRPE_PLUGIN: '1' } },
     });
   });
 

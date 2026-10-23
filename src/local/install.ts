@@ -12,8 +12,10 @@ import type { Session } from "./session";
 
 const run = promisify(execFile);
 const ID = /^[A-Za-z0-9_-]+$/;
-const ENV_MARK = "ENEBULAR_PLUGIN";
-const ENV_RESTART = "ENEBULAR_PLUGIN_RESTART";
+// enebular rejects agent env names starting with "ENEBULAR_" (PUT env-variables answers HTTP 400, verified), hence NRPE_.
+// NRPE_PLUGIN=1 always stays, so the env set sent to enebular is never empty.
+const ENV_MARK = "NRPE_PLUGIN";
+const ENV_RESTART = "NRPE_PLUGIN_RESTART";
 const ASSET_NAME = "enebular-plugin-installer.sh";
 const DEST_PATH = "enebular-plugin";
 const MAX_TIME_S = 1800;
@@ -167,7 +169,7 @@ export class InstallService {
     return seen ? { ok: true, detail: result.detail } : { ok: false, detail: "agent did not report its public key after restart" };
   }
 
-  /** Makes the agent restart Node-RED by changing its env set. Returns true if ENEBULAR_PLUGIN_RESTART was added. */
+  /** Makes the agent restart Node-RED by changing its env set. Returns true if NRPE_PLUGIN_RESTART was added. */
   private async triggerRestart(pid: string, agentId: string, at: number): Promise<boolean> {
     const c = this.s.client();
     const env = (await getAgent(c, pid, agentId)).envVariables;

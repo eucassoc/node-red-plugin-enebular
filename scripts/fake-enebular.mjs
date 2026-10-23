@@ -51,7 +51,7 @@ const flows = {
 };
 const versions = { f1: [], f2: [] }; // [{id,title,description,createdAt,flow,packages}]
 const agents = {
-  a1: { id: "a1", deviceId: "d1", identifier: "demo-agent-with-plugin", connectionId: "c1", title: "Demo agent (plugin installed)", envVariables: { ENEBULAR_PLUGIN: "1" }, logs: [], deploys: [], key: null },
+  a1: { id: "a1", deviceId: "d1", identifier: "demo-agent-with-plugin", connectionId: "c1", title: "Demo agent (plugin installed)", envVariables: { NRPE_PLUGIN: "1" }, logs: [], deploys: [], key: null },
   a2: { id: "a2", deviceId: "d2", identifier: "demo-agent-no-plugin", connectionId: "c2", title: "Demo agent (no plugin)", envVariables: {}, logs: [], deploys: [], key: null },
 };
 const assets = new Map();
@@ -62,13 +62,13 @@ emit(agents.a1, `pubkey ${agents.a1.key.pub}`);
 const publicAgent = (a) => ({ id: a.id, deviceId: a.deviceId, identifier: a.identifier, connectionId: a.connectionId, title: a.title });
 
 function onEnvChanged(a, prev, next) {
-  // Restart simulation: marker added the first time, or ENEBULAR_PLUGIN_RESTART changed -> agent boots and logs its key.
-  if ((prev.ENEBULAR_PLUGIN === undefined && next.ENEBULAR_PLUGIN !== undefined) || prev.ENEBULAR_PLUGIN_RESTART !== next.ENEBULAR_PLUGIN_RESTART) {
+  // Restart simulation: marker added the first time, or NRPE_PLUGIN_RESTART changed -> agent boots and logs its key.
+  if ((prev.NRPE_PLUGIN === undefined && next.NRPE_PLUGIN !== undefined) || prev.NRPE_PLUGIN_RESTART !== next.NRPE_PLUGIN_RESTART) {
     if (a.installed && !a.key) a.key = newKey();
     if (a.key) setTimeout(() => emit(a, `pubkey ${a.key.pub}`), 1500);
   }
-  const cred = next.ENEBULAR_PLUGIN_CRED;
-  if (cred && cred !== prev.ENEBULAR_PLUGIN_CRED && a.key) {
+  const cred = next.NRPE_PLUGIN_CRED;
+  if (cred && cred !== prev.NRPE_PLUGIN_CRED && a.key) {
     try {
       const { flowId, sentAt } = JSON.parse(openSealed(a.key.priv, cred, a.key.fp).toString("utf8"));
       log(`agent ${a.id}: credentials received for flow ${flowId}`);

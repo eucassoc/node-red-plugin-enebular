@@ -45,7 +45,7 @@ function setup(o: Opts) {
     if (c.method === "PUT" && u.endsWith("/agent/A/env-variables")) {
       env = { ...(c.body as any).envVariables };
       envPuts.push(env);
-      if ("ENEBULAR_PLUGIN_RESTART" in env || (env.ENEBULAR_PLUGIN && !o.env?.ENEBULAR_PLUGIN)) restarted = true;
+      if ("NRPE_PLUGIN_RESTART" in env || (env.NRPE_PLUGIN && !o.env?.NRPE_PLUGIN)) restarted = true;
       return { status: 200, body: {} };
     }
     if (u.includes("/agent/A/logs/filter?")) {
@@ -101,7 +101,7 @@ describe("InstallService", () => {
     expect(up.sourceCode.destPath).toBe("enebular-plugin");
     const dc = t.f.calls.find((c) => c.url.endsWith("/deploys/file"))!;
     expect(dc.body).toEqual({ assetId: "AS1", assetVersionId: "V1", targetIds: ["A"] });
-    expect(t.getEnv()).toEqual({ FOO: "bar", ENEBULAR_PLUGIN: "1" });
+    expect(t.getEnv()).toEqual({ FOO: "bar", NRPE_PLUGIN: "1" });
     // R11: log polls ask logs/filter from the start (and restart) time minus 60 s, up to now
     const starts = t.f.calls.filter((c) => c.url.includes("/logs/filter?")).map((c) => Number(new URL(c.url).searchParams.get("startTime")));
     expect(starts[0]).toBe(1_000_000 - 60_000);
@@ -110,16 +110,16 @@ describe("InstallService", () => {
     expect(vt.length).toBeLessThanOrEqual(30); // enebular rejects longer titles (verified)
   });
 
-  it("adds then removes ENEBULAR_PLUGIN_RESTART when the marker already exists", async () => {
-    const t = setup({ installLine: "install-ok 0.1.0", pubkey: true, env: { FOO: "bar", ENEBULAR_PLUGIN: "1" } });
+  it("adds then removes NRPE_PLUGIN_RESTART when the marker already exists", async () => {
+    const t = setup({ installLine: "install-ok 0.1.0", pubkey: true, env: { FOO: "bar", NRPE_PLUGIN: "1" } });
     await t.session.login("a@b.c", "pw");
     t.session.setProject("P1");
     const job = await settle(t.svc, t.svc.start("A"));
     expect(job.state).toBe("done");
     expect(t.envPuts).toHaveLength(2);
-    expect(t.envPuts[0]).toMatchObject({ FOO: "bar", ENEBULAR_PLUGIN: "1" });
-    expect(Number(t.envPuts[0].ENEBULAR_PLUGIN_RESTART)).toBeGreaterThan(0);
-    expect(t.getEnv()).toEqual({ FOO: "bar", ENEBULAR_PLUGIN: "1" });
+    expect(t.envPuts[0]).toMatchObject({ FOO: "bar", NRPE_PLUGIN: "1" });
+    expect(Number(t.envPuts[0].NRPE_PLUGIN_RESTART)).toBeGreaterThan(0);
+    expect(t.getEnv()).toEqual({ FOO: "bar", NRPE_PLUGIN: "1" });
     expect(t.envPuts.every((e) => Object.keys(e).length > 0)).toBe(true);
   });
 
@@ -144,12 +144,12 @@ describe("InstallService", () => {
   });
 
   it("removes the restart marker and fails when the pubkey never appears", async () => {
-    const t = setup({ installLine: "install-ok 0.1.0", env: { ENEBULAR_PLUGIN: "1" } });
+    const t = setup({ installLine: "install-ok 0.1.0", env: { NRPE_PLUGIN: "1" } });
     await t.session.login("a@b.c", "pw");
     t.session.setProject("P1");
     const job = await settle(t.svc, t.svc.start("A"));
     expect(job.state).toBe("failed");
-    expect(t.getEnv()).toEqual({ ENEBULAR_PLUGIN: "1" });
+    expect(t.getEnv()).toEqual({ NRPE_PLUGIN: "1" });
     expect(deletes(t.f)).toHaveLength(1);
   });
 

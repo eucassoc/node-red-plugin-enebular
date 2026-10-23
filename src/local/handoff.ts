@@ -6,8 +6,10 @@ import type { Vault } from "../store/vault";
 import type { Session } from "./session";
 
 const PREFIX = "[enebular-plugin] ";
-const ENV_MARK = "ENEBULAR_PLUGIN";
-const ENV_CRED = "ENEBULAR_PLUGIN_CRED";
+// enebular rejects agent env names starting with "ENEBULAR_" (PUT env-variables answers HTTP 400, verified), hence NRPE_.
+// NRPE_PLUGIN=1 always stays, so the env set sent to enebular is never empty.
+const ENV_MARK = "NRPE_PLUGIN";
+const ENV_CRED = "NRPE_PLUGIN_CRED";
 const MAX_ENV_VALUE_BYTES = 8000;
 const REMOVE_ATTEMPTS = 3;
 const REMOVE_RETRY_MS = 1000;

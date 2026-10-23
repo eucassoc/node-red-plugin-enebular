@@ -7,7 +7,8 @@ import { LocalStore } from "../store/files";
 import { Vault, type Creds } from "../store/vault";
 
 const PREFIX = "[enebular-plugin] ";
-const ENV_CRED = "ENEBULAR_PLUGIN_CRED";
+// enebular rejects agent env names starting with "ENEBULAR_" (PUT env-variables answers HTTP 400, verified), hence NRPE_.
+const ENV_CRED = "NRPE_PLUGIN_CRED";
 const KEY_FILE = "agent-key.json";
 const STATE_FILE = "agent-state.json";
 const ID = /^[A-Za-z0-9_-]+$/;

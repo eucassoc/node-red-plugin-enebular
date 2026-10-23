@@ -85,11 +85,19 @@ export function bootAgent(o: BootOpts): void {
     const vault = new Vault(store);
 
     const incoming = o.env[ENV_CRED];
-    if (incoming) receive(incoming, key.privateKey, key.publicKey, meta, vault, out, fail);
+    const received = incoming ? receive(incoming, key.privateKey, key.publicKey, meta, vault, fail) : undefined;
+    // The ack is printed (and the replay state recorded) only after flows_cred.json was brought up to date, so that
+    // the local side never drops its record of what this device holds while the device still has the old values.
+    const finish = () => {
+      if (!received) return;
+      const state = meta.readJson<Record<string, number>>(STATE_FILE) ?? {};
+      meta.writeJson(STATE_FILE, { ...state, [received.flowId]: received.sentAt });
+      out(`cred-ack ${received.flowId} ${received.sentAt}`);
+    };
 
     // Collect vault values for node ids present in the flow file.
     const flowPath = resolve(o.userDir, o.flowFile || "flows.json");
-    if (!existsSync(flowPath)) return;
+    if (!existsSync(flowPath)) return finish(); // nothing to rewrite: the vault holds the values
     let flows: unknown;
     try { flows = JSON.parse(readFileSync(flowPath, "utf8")); } catch { return out("error flow file is not valid JSON"); }
     const ids = new Set<string>(Array.isArray(flows) ? flows.filter((n) => isObj(n) && typeof n.id === "string").map((n) => n.id) : []);
@@ -120,7 +128,13 @@ export function bootAgent(o: BootOpts): void {
         fromVault[n] = { ...(fromVault[n] ?? {}), ...v };
       }
     }
-    if (Object.keys(fromVault).length === 0) return;
+    // A received bundle is authoritative for its flow: nodes that were in the previous set for that flow, or that are in
+    // the flow file, but are missing from the new set lose their credentials on the device (an empty bundle clears them all).
+    const removals = new Set<string>();
+    if (received) {
+      for (const n of [...received.prev, ...ids]) if (!received.keep.has(n)) removals.add(n);
+    }
+    if (Object.keys(fromVault).length === 0 && removals.size === 0) return finish();
 
     let base: Record<string, any> = {};
     if (existing !== undefined) {
@@ -134,20 +148,21 @@ export function bootAgent(o: BootOpts): void {
       } else if (isObj(existing)) base = existing;
     }
     const merged: Record<string, any> = Object.create(null);
-    for (const [n, v] of Object.entries(base)) if (!UNSAFE.has(n)) merged[n] = v;
+    for (const [n, v] of Object.entries(base)) if (!UNSAFE.has(n) && !removals.has(n)) merged[n] = v;
     // A node the vault knows is REPLACED, not merged: a field cleared locally must disappear on the device too.
     for (const [n, v] of Object.entries(fromVault)) merged[n] = { ...v };
     const plainObj = { ...merged };
     writeAtomic(credPath, secret === false ? plainObj : { $: encryptNr(secret, plainObj) });
+    finish();
   } catch (e) {
     fail(e);
   }
 }
 
-function receive(
-  bundle: string, priv: string, pub: string, meta: LocalStore, vault: Vault,
-  out: (m: string) => void, fail: (e: unknown) => void,
-): void {
+type Received = { flowId: string; sentAt: number; prev: string[]; keep: Set<string> };
+
+/** Decrypts and validates the bundle and stores it in the vault. Does not ack: the caller acks after flows_cred.json is rewritten. */
+function receive(bundle: string, priv: string, pub: string, meta: LocalStore, vault: Vault, fail: (e: unknown) => void): Received | undefined {
   try {
     // aad is always the fingerprint of this agent's own public key (R1).
     let plain: Buffer;
@@ -158,12 +173,14 @@ function receive(
       !Number.isFinite(msg.sentAt) || !isObj(msg.creds)) throw new Error("malformed credential bundle");
     const state = meta.readJson<Record<string, number>>(STATE_FILE) ?? {};
     const last = Object.prototype.hasOwnProperty.call(state, msg.flowId) ? state[msg.flowId] : undefined;
-    if (last !== undefined && msg.sentAt <= last) return; // replay: ignore, no ack
+    if (last !== undefined && msg.sentAt <= last) return undefined; // replay: ignore, no ack
+    let prev: string[] = [];
+    try { prev = Object.keys(vault.getShared(msg.flowId)); } catch { /* undecryptable old set: the flow file ids still apply */ }
     vault.setShared(msg.flowId, msg.creds as Creds);
-    meta.writeJson(STATE_FILE, { ...state, [msg.flowId]: msg.sentAt });
-    out(`cred-ack ${msg.flowId} ${msg.sentAt}`);
+    return { flowId: msg.flowId, sentAt: msg.sentAt, prev, keep: new Set(Object.keys(msg.creds)) };
   } catch (e) {
     const m = (e as Error)?.message;
     fail(new Error(`credential bundle rejected: ${m === "cannot decrypt" || m === "malformed credential bundle" ? m : "unknown"}`));
+    return undefined;
   }
 }

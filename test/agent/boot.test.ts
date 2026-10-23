@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bootAgent } from "../../src/agent/boot";
@@ -67,12 +67,56 @@ describe("bootAgent", () => {
     expect(lines).toContain(P + "cred-ack F1 1001");
   });
 
-  it("only writes creds for node ids in the flow file; a vault node replaces that node's entry, other nodes are kept", () => {
+  it("only writes creds for node ids in the flow file; a received bundle is authoritative for the flow's nodes (a missing node loses its creds)", () => {
     writeFlows(["n1", "n2"]);
-    writeFileSync(join(dir, "flows_cred.json"), JSON.stringify({ $: encryptNr(SECRET, { n1: { user: "old", extra: "stale" }, n2: { user: "two" } }) }));
+    writeFileSync(join(dir, "flows_cred.json"), JSON.stringify({ $: encryptNr(SECRET, { n1: { user: "old", extra: "stale" }, n2: { user: "two" }, other: { user: "not in this flow" } }) }));
     boot();
     boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { creds: { n1: { user: "new" }, zz: { user: "other" } } }) });
-    expect(readCred()).toEqual({ n1: { user: "new" }, n2: { user: "two" } });
+    // zz is not in the flow file; n2 is, but the new set lacks it; `other` is unrelated to the flow and stays
+    expect(readCred()).toEqual({ n1: { user: "new" }, other: { user: "not in this flow" } });
+  });
+
+  it("an empty bundle clears the credentials on the device (existing flows_cred with n1 -> n1 gone) and still acks", () => {
+    writeFlows(["n1"]);
+    boot();
+    boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { sentAt: 1 }) });
+    expect(readCred()).toEqual({ n1: { user: "u", password: "p" } });
+    lines = [];
+    boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { sentAt: 2, creds: {} }) });
+    expect(readCred()).toEqual({});
+    expect(lines).toContain(P + "cred-ack F1 2");
+    expect(new Vault(new LocalStore(dir, SECRET)).getShared("F1")).toEqual({});
+    // a later plain boot does not bring the old values back
+    boot();
+    expect(readCred()).toEqual({});
+  });
+
+  it("partial clear: only the node that left the set is removed (it was in the previous set)", () => {
+    writeFlows(["n1", "n2"]);
+    boot();
+    boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { sentAt: 1, creds: { n1: { user: "a" }, n2: { user: "b" } } }) });
+    expect(readCred()).toEqual({ n1: { user: "a" }, n2: { user: "b" } });
+    boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { sentAt: 2, creds: { n1: { user: "a" } } }) });
+    expect(readCred()).toEqual({ n1: { user: "a" } });
+  });
+
+  it("a failed rewrite of flows_cred.json prints an error and does NOT ack (and does not record the replay state)", () => {
+    writeFlows(["n1"]);
+    writeFileSync(join(dir, "flows_cred.json"), JSON.stringify({ $: encryptNr(SECRET, { n1: { user: "old" } }) }));
+    boot();
+    lines = [];
+    chmodSync(dir, 0o500); // cannot create the temp file next to flows_cred.json
+    try {
+      boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { sentAt: 5, creds: {} }) });
+    } finally { chmodSync(dir, 0o700); }
+    if (lines.some((l) => l.includes("cred-ack"))) throw new Error("acked although the rewrite failed (is the test running as root?)");
+    expect(lines.some((l) => l.startsWith(P + "error"))).toBe(true);
+    expect(readCred()).toEqual({ n1: { user: "old" } });
+    // the same bundle is processed again on the next boot (not treated as a replay) and then acks
+    lines = [];
+    boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { sentAt: 5, creds: {} }) });
+    expect(lines).toContain(P + "cred-ack F1 5");
+    expect(readCred()).toEqual({});
   });
 
   it("a field cleared locally is cleared on the device (node creds replaced, not merged)", () => {

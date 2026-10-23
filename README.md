@@ -56,6 +56,7 @@ node-red                                          # 再起動
 4. 「Versions」の見出しをクリックして開き（初期状態は閉じています）、「create」（タイトルは30文字まで。enebular の制限）。
 5. 実行環境一覧で、プラグインのない実行環境に「install」。インストーラ（ファイルアセット）を配信し、`install-ok` と公開鍵（`pubkey`）を確かめ、指紋を表示します。ファイルアセットは成功・失敗にかかわらず削除します。
    - **導入の最後に、環境変数を変えて実行環境の Node-RED を再起動させます。実行環境がこの変更で再起動するのはフローが動いているときだけです。** フローが動いていない実行環境では、先に何かフローを配信してから「install」してください。
+   - すでにプラグインがある実行環境には「プラグインを更新」が出ます。同じインストーラのジョブを再実行します（実行環境側の Node-RED が再起動されます）。プラグインのバージョンが分かるときは、一覧に `v…` で表示します。
 6. 必要なら「device values」で、その実行環境だけのパスワードなどを入れる。
 7. 実行環境を選んで「deploy」。今のNode-REDで最後にデプロイした内容を配信します（enebular に未保存なら先に保存し、直近のバージョンと同じならそれを、違えば「Node-RED 日時」のバージョンを作ります）。エディタに未デプロイの変更があるときは、先にNode-REDでデプロイするよう案内します。過去のバージョンに戻すときは、バージョンの「このバージョンを配信」を使います。配信のあと、クレデンシャルを暗号化して受け渡します。クレデンシャルが何も入っていないフローでは受け渡しを省き（環境変数の変更も再起動も待ちもなし）、「認証情報なし」と表示して完了します。
 8. 実行環境の鍵が変わると（再導入など）赤い「key changed」と、固定済みの指紋・今の指紋が出ます。その実行環境にはクレデンシャルを送りません。理由が分かっていれば「forget key」で両方の指紋を確かめてから固定済みの鍵を消すと、次の更新で今の鍵を固定します。
@@ -142,6 +143,7 @@ The sidebar follows the Node-RED editor language (User Settings -> Language): En
 4. Click the "Versions" header to expand it (collapsed by default), then "create" a version. Titles are limited to 30 characters by enebular.
 5. In the execution environment list, click "install" on an execution environment without the plugin. The installer is deployed as a file asset. The plugin confirms `install-ok` and the execution environment's `pubkey`, then shows the key fingerprint. The file asset is deleted whether the install succeeds or fails.
    - **The install ends by restarting the execution environment's Node-RED through an env change, and the execution environment honours that change only while a flow is running.** On an execution environment with no running flow, deploy any flow first, then click "install".
+   - An execution environment that already has the plugin gets an "update plugin" button. It runs the same installer job again (Node-RED on the device restarts). When the plugin version is known it is shown as `v…` in the list.
 6. Optionally, enter per-device values ("device values") for that execution environment.
 7. Pick execution environments, then "deploy". This deploys what was last deployed in this Node-RED (it is saved to enebular first if needed; the newest version is reused when it is the same, otherwise a "Node-RED <date time>" version is created). If the editor has undeployed changes, it asks you to deploy in Node-RED first. To go back to an older version, use "deploy this version" on that version. Credentials are handed over, encrypted, after the deploy. A flow without any credential value skips the handoff (no env change, no restart, no wait) and shows "no credentials".
 8. When an execution environment's key changes (for example after a reinstall), the execution environment shows a red "key changed" badge with the pinned and the current fingerprint, and credentials are not delivered to it. If you know why it changed, "forget key" shows both fingerprints for confirmation and removes the pinned key; the next refresh pins the current one.

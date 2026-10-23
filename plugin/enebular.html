@@ -571,6 +571,7 @@
       var info = el("span", "enb-grow").append(el("div", "", a.title || a.identifier || a.id));
       var line = el("div", "enb-sub");
       line.append(a.hasPlugin ? badge(t("common.plugin"), "good") : badge(t("common.noPlugin"), "bad")).append(" ");
+      if (a.hasPlugin && a.pluginVersion) line.append(el("span", "enb-mono", t("agents.pluginVersion", { version: a.pluginVersion }))).append(" ");
       if (a.fingerprint) line.append(el("span", "enb-mono", a.fingerprint)).append(" ");
       if (a.keyChanged) {
         line.append(badge(t("agents.keyChanged"), "bad")).append(" ")
@@ -582,6 +583,7 @@
       if (a.keyChanged) row.append(foc(btn(t("agents.forgetKey"), "enb-guard", function () { forgetKeyDialog(a); }), "forget-" + a.id));
       if (st.openFlow) row.append(foc(btn(t("agents.deviceValues"), "", function () { overridesDialog(a); }), "values-" + a.id));
       if (!a.hasPlugin) row.append(foc(btn(t("common.install"), "enb-guard", function () { installDialog(a); }), "install-" + a.id));
+      else row.append(foc(btn(t("agents.updatePlugin"), "enb-guard", function () { installDialog(a, true); }), "update-" + a.id));
       sec.append(row);
     });
     if (!S.agents.length && !S.error.agents && !S.loading.agents) sec.append(el("div", "enb-sub", t("agents.none")));
@@ -635,6 +637,7 @@
     acked: [tk("cred.acked"), "good"],
     pending: [tk("cred.pending"), ""],
     "acked-late": [tk("cred.ackedLate"), "good"],
+    superseded: [tk("cred.superseded"), "bad"],
     sending: [tk("cred.sending"), "info"],
     none: [tk("cred.none"), ""],
     skipped: [tk("cred.skipped"), "bad"],
@@ -763,12 +766,13 @@
     }
   }
 
-  function installDialog(a) {
-    var out = el("div", "", t("install.confirm"));
+  /** `update`: the plugin is already there; the same (idempotent) installer job runs again. */
+  function installDialog(a, update) {
+    var out = el("div", "", update ? t("install.updateConfirm") : t("install.confirm"));
     var status = el("div");
-    var dlg = dialog(t("install.title", { name: a.title || a.identifier || a.id }), el("div").append(out).append(status), [
+    var dlg = dialog(t(update ? tk("install.updateTitle") : tk("install.title"), { name: a.title || a.identifier || a.id }), el("div").append(out).append(status), [
       { text: t("common.close"), click: function (d) { d.dialog("close"); } },
-      { text: t("common.install"), guard: true, click: function (d) {
+      { text: t(update ? tk("agents.updatePlugin") : tk("common.install")), guard: true, click: function (d) {
         api("POST", "agents/" + encodeURIComponent(a.id) + "/install", {}).done(function (r) {
           out.text(t("install.progress"));
           pollJob(r.jobId, function (j, e) {

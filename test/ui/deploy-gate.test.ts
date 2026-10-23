@@ -136,3 +136,21 @@ describe("late confirmation in the UI", () => {
     expect(ja.cred.lateWaiting).toBe("確認待ち（後から届くことがあります）");
   });
 });
+
+describe("plugin update button and superseded label", () => {
+  it("agents that have the plugin get an update button that reuses the install job, with a restart confirm", () => {
+    expect(html).toContain('btn(t("agents.updatePlugin"), "enb-guard", function () { installDialog(a, true); })');
+    expect(html).toContain('update ? t("install.updateConfirm") : t("install.confirm")');
+    expect(html).toContain('"agents/" + encodeURIComponent(a.id) + "/install"');
+    expect(html).toContain('t("agents.pluginVersion", { version: a.pluginVersion })');
+    expect(ja.agents.updatePlugin).toBe("プラグインを更新");
+    expect(en.agents.updatePlugin).toBe("update plugin");
+    expect(ja.install.updateConfirm).toMatch(/再起動/);
+    expect(en.install.updateConfirm).toMatch(/restarts Node-RED/);
+  });
+  it("superseded has its own label in both languages", () => {
+    expect(html).toContain('superseded: [tk("cred.superseded"), "bad"]');
+    expect(ja.cred.superseded).toBe("新しいデプロイに置き換えられました");
+    expect(en.cred.superseded).toBe("superseded by a newer deploy");
+  });
+});

@@ -115,7 +115,9 @@
     "nowLabel": "now",
     "forgetAdvice": "Accept the new key only if you know why it changed (for example the plugin was reinstalled on the device). Compare the new fingerprint with the one the device prints at boot ([enebular-plugin] pubkey line).",
     "forgetButton": "forget pinned key",
-    "forgotten": "Pinned key removed; the current key is pinned on the next refresh"
+    "forgotten": "Pinned key removed; the current key is pinned on the next refresh",
+    "updatePlugin": "update plugin",
+    "pluginVersion": "v__version__"
   },
   "deploy": {
     "title": "Deploy to execution environment",
@@ -154,7 +156,8 @@
     "sending": "sending credentials (up to 5 min)",
     "none": "no credentials",
     "ackedLate": "done (confirmation arrived late)",
-    "lateWaiting": "waiting for late confirmation"
+    "lateWaiting": "waiting for late confirmation",
+    "superseded": "superseded by a newer deploy"
   },
   "install": {
     "title": "Install plugin: __name__",
@@ -166,7 +169,9 @@
     "waiting": "waiting for the execution environment",
     "restarting": "restarting",
     "done": "done",
-    "failed": "failed"
+    "failed": "failed",
+    "updateTitle": "Update plugin: __name__",
+    "updateConfirm": "Updating the plugin on this execution environment runs the installer again and restarts Node-RED there. Continue?"
   },
   "values": {
     "title": "Values for this device: __name__",

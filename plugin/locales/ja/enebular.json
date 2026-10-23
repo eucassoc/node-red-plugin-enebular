@@ -115,7 +115,9 @@
     "nowLabel": "現在",
     "forgetAdvice": "鍵が変わった理由（例：デバイスでプラグインを再インストールした）が分かる場合にのみ、新しい鍵を受け入れてください。新しいフィンガープリントは、デバイスが起動時に出力する [enebular-plugin] pubkey の行と照合してください。",
     "forgetButton": "固定した鍵を破棄",
-    "forgotten": "固定した鍵を削除しました。現在の鍵は次回の更新時に固定されます"
+    "forgotten": "固定した鍵を削除しました。現在の鍵は次回の更新時に固定されます",
+    "updatePlugin": "プラグインを更新",
+    "pluginVersion": "v__version__"
   },
   "deploy": {
     "title": "実行環境にデプロイ",
@@ -154,7 +156,8 @@
     "sending": "認証情報を送信中（最大5分）",
     "none": "認証情報なし",
     "ackedLate": "完了（確認が遅れて届きました）",
-    "lateWaiting": "確認待ち（後から届くことがあります）"
+    "lateWaiting": "確認待ち（後から届くことがあります）",
+    "superseded": "新しいデプロイに置き換えられました"
   },
   "install": {
     "title": "プラグインをインストール：__name__",
@@ -166,7 +169,9 @@
     "waiting": "実行環境の応答待ち",
     "restarting": "再起動中",
     "done": "完了",
-    "failed": "失敗"
+    "failed": "失敗",
+    "updateTitle": "プラグインを更新：__name__",
+    "updateConfirm": "この実行環境のプラグインを更新します。インストーラーを再実行し、実行環境側の Node-RED が再起動されます。続行しますか？"
   },
   "values": {
     "title": "このデバイスの値：__name__",

@@ -38,7 +38,8 @@
     "loginFailed": "Login to enebular failed (__status__).",
     "lostJob": "Lost track of the job: __error__",
     "titleRequired": "Title is required",
-    "selectAgent": "Select at least one execution environment"
+    "selectAgent": "Select at least one execution environment",
+    "saveFailed": "Could not save the flow to enebular: __reason__"
   },
   "loading": {
     "status": "Loading...",
@@ -96,7 +97,7 @@
     "created": "Version created",
     "viewTitle": "Version: __title__",
     "loadFailed": "Could not load version: __error__",
-    "createFirst": "Create a version first"
+    "deployThis": "deploy this version"
   },
   "agents": {
     "heading": "Execution environments",
@@ -118,7 +119,13 @@
     "title": "Deploy to execution environment",
     "noAgents": "No execution environments",
     "warnNoPlugin": "Some selected execution environments have no plugin: the flow is deployed there, but its credentials will NOT be delivered.",
-    "deployBadge": "deploy: __state__"
+    "deployBadge": "deploy: __state__",
+    "intro": "Deploys the flow as last deployed in this Node-RED. It is saved to enebular first if needed.",
+    "introVersion": "Deploys exactly this saved version again.",
+    "blockedDirty": "Deploy in Node-RED first (undeployed changes are not sent).",
+    "versionTitle": "Deploy version to execution environment: __title__",
+    "versionCreated": "A new version was created for this deploy.",
+    "versionReused": "The latest version already matches and is reused."
   },
   "deployState": {
     "pending": "pending",
@@ -131,7 +138,9 @@
     "handoff": "sending credentials...",
     "done": "completed",
     "incomplete": "partly done: credentials were not delivered to some execution environments",
-    "failed": "failed"
+    "failed": "failed",
+    "preparing": "preparing: saving to enebular and choosing the version...",
+    "doneNoCreds": "completed (no credentials to send)"
   },
   "cred": {
     "acked": "credentials delivered",

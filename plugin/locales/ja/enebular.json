@@ -38,7 +38,8 @@
     "loginFailed": "enebular へのログインに失敗しました（__status__）。",
     "lostJob": "ジョブの状況を取得できなくなりました：__error__",
     "titleRequired": "タイトルは必須です",
-    "selectAgent": "実行環境を 1 つ以上選択してください"
+    "selectAgent": "実行環境を 1 つ以上選択してください",
+    "saveFailed": "enebular にフローを保存できませんでした：__reason__"
   },
   "loading": {
     "status": "読み込み中...",
@@ -96,7 +97,7 @@
     "created": "バージョンを作成しました",
     "viewTitle": "バージョン：__title__",
     "loadFailed": "バージョンを読み込めませんでした：__error__",
-    "createFirst": "先にバージョンを作成してください"
+    "deployThis": "このバージョンを配信"
   },
   "agents": {
     "heading": "実行環境",
@@ -118,7 +119,13 @@
     "title": "実行環境にデプロイ",
     "noAgents": "実行環境がありません",
     "warnNoPlugin": "選択した実行環境の一部にプラグインがありません。フローはデプロイされますが、認証情報は配信されません。",
-    "deployBadge": "デプロイ：__state__"
+    "deployBadge": "デプロイ：__state__",
+    "intro": "このNode-REDで最後にデプロイしたフローを配信します。必要なら先に enebular に保存します。",
+    "introVersion": "保存済みのこのバージョンをそのまま配信し直します。",
+    "blockedDirty": "まずNode-REDでデプロイしてください（未確定の変更は配信されません）",
+    "versionTitle": "実行環境にバージョンをデプロイ：__title__",
+    "versionCreated": "今回のデプロイ用に新しいバージョンを作成しました。",
+    "versionReused": "最新のバージョンと内容が同じため、そのまま使いました。"
   },
   "deployState": {
     "pending": "待機中",
@@ -131,7 +138,9 @@
     "handoff": "認証情報を送信中...",
     "done": "完了",
     "incomplete": "一部未完了：認証情報を届けられなかった実行環境があります",
-    "failed": "失敗"
+    "failed": "失敗",
+    "preparing": "準備中：enebular への保存とバージョンの確認...",
+    "doneNoCreds": "完了（送る認証情報はありません）"
   },
   "cred": {
     "acked": "認証情報を配信しました",

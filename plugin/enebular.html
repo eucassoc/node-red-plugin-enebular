@@ -70,6 +70,7 @@
     [/^local admin API timeout$/, function () { return t("err.adminTimeout"); }],
     [/^enebular (\S+) (\S+) timed out after (\d+) ms$/, function (m) { return t("err.timeout", { method: m[1], path: m[2], ms: m[3] }); }],
     [/^enebular (\S+) (\S+) failed with (\d+)$/, function (m) { return t("err.http", { method: m[1], path: m[2], status: m[3] }); }],
+    [/^could not save the flow to enebular: (.*)$/, function (m) { return t("err.saveFailed", { reason: localizeError(m[1]) }); }],
     [/^login failed with (\d+)$/, function (m) { return t("err.loginFailed", { status: m[1] }); }]
   ];
   function localizeError(msg) {
@@ -453,7 +454,8 @@
       var info = el("span", "enb-grow").append(el("div", "", titleOf(v)));
       var sub = [v.comment || v.description, v.createdAt].filter(Boolean).join(" - ");
       if (sub) info.append(el("div", "enb-sub", sub));
-      row.append(info).append(foc(btn(t("common.view"), "", function () { viewVersion(v); }), "view-" + v.id));
+      row.append(info).append(foc(btn(t("common.view"), "", function () { viewVersion(v); }), "view-" + v.id))
+        .append(foc(btn(t("versions.deployThis"), "enb-guard", function () { deployDialog(v); }), "deploy-v-" + v.id));
       sec.append(row);
     });
     if (S.versionsLoaded && !S.versions.length && !S.error.versions && !S.loading.versions) sec.append(el("div", "enb-sub", t("versions.none")));
@@ -498,7 +500,7 @@
 
   function renderAgents() {
     var st = S.status;
-    var sec = section(t("agents.heading"), foc(btn(t("common.deploy"), "primary enb-guard", deployDialog), "agents-deploy"), "agents", t("loading.agents"));
+    var sec = section(t("agents.heading"), foc(btn(t("common.deploy"), "primary enb-guard", function () { deployDialog(null); }), "agents-deploy"), "agents", t("loading.agents"));
     S.agents.forEach(function (a) {
       var row = el("div", "enb-row");
       var info = el("span", "enb-grow").append(el("div", "", a.title || a.identifier || a.id));
@@ -572,7 +574,7 @@
     return badge(String(c), "bad");
   }
   var JOB_TEXT = {
-    deploying: tk("job.deploying"), handoff: tk("job.handoff"), done: tk("job.done"),
+    preparing: tk("job.preparing"), deploying: tk("job.deploying"), handoff: tk("job.handoff"), done: tk("job.done"),
     incomplete: tk("job.incomplete"), failed: tk("job.failed")
   };
   var DEPLOY_TEXT = {
@@ -585,11 +587,19 @@
   /** Translate a known state through a lookup table, falling back to the raw server value. */
   function tmap(table, v) { return table.hasOwnProperty(v) ? t(table[v]) : String(v); }
 
-  function deployDialog() {
+  // <gate>
+  /** The editor holds changes that were not deployed in Node-RED: what would be sent is not what the user sees. */
+  function deployGate(dirty) { return dirty ? tk("deploy.blockedDirty") : null; }
+  // </gate>
+
+  /**
+   * Picker for the execution environments. Without `version` it deploys the CURRENT state (the flow as last deployed in
+   * this Node-RED, saved to enebular first when needed). With a version (rollback) it deploys exactly that version.
+   */
+  function deployDialog(version) {
+    var gate = deployGate(RED.nodes.dirty());
+    if (gate) { RED.notify(t(gate), "warning"); return; }
     if (!S.agents.length) { RED.notify(t("deploy.noAgents"), "warning"); return; }
-    // The version list is always re-read when the dialog opens (it may be stale or never loaded).
-    var vsel = el("select");
-    var vload = el("div", "enb-row").append(loadingLine(t("loading.versions")));
     var checks = {};
     var list = el("div");
     S.agents.forEach(function (a) {
@@ -606,47 +616,53 @@
     list.on("change", "input", upd);
     var progress = el("div");
     var msg = el("div");
-    var stopPoll = null;
-    var c = el("div").append(vload).append(el("div", "enb-row").append(vsel)).append(list).append(warn).append(msg).append(progress);
-    var d = dialog(t("deploy.title"), c, [
+    var c = el("div").append(el("div", "enb-sub", version ? t("deploy.introVersion") : t("deploy.intro"))).append(list).append(warn).append(msg).append(progress);
+    var isEnd = function (j) { return j.state === "done" || j.state === "incomplete" || j.state === "failed"; };
+    return dialog(version ? t("deploy.versionTitle", { title: titleOf(version) }) : t("deploy.title"), c, [
       { text: t("common.close"), click: function (dd) { dd.dialog("close"); } },
       { text: t("common.deploy"), guard: true, click: function () {
         msg.empty();
-        if (!vsel.val()) { msg.append(errLine(t("versions.createFirst"))); return; }
+        var g = deployGate(RED.nodes.dirty());
+        if (g) { msg.append(errLine(t(g))); return; }
         var ids = Object.keys(checks).filter(function (k) { return checks[k].prop("checked"); });
         if (!ids.length) { msg.append(errLine(t("err.selectAgent"))); return; }
-        api("POST", "deploy", { versionId: vsel.val(), agentIds: ids }).done(function (r) {
+        var req;
+        if (version) {
+          req = api("POST", "deploy", { versionId: version.id, agentIds: ids });
+        } else {
+          var flows = RED.nodes.createCompleteNodeSet({ credentials: false });
+          req = api("POST", "deploy-current", { agentIds: ids, packages: collectPackages(flows) });
+        }
+        req.done(function (r) {
           list.find("input").prop("disabled", true);
-          stopPoll = pollJob(r.jobId, function (j, e) {
+          pollJob(r.jobId, function (j, e) {
             progress.empty();
             if (!j) { progress.append(errLine(t("err.lostJob", { error: e }))); return; }
-            var ended = j.state === "done" || j.state === "incomplete" || j.state === "failed";
-            var sending = Object.keys(j.perAgent || {}).some(function (k) { return j.perAgent[k].cred === "sending"; });
+            var ended = isEnd(j);
+            var per = j.perAgent || {};
+            var sending = Object.keys(per).some(function (k) { return per[k].cred === "sending"; });
+            var allNone = Object.keys(per).length > 0 && Object.keys(per).every(function (k) { return per[k].cred === "none"; });
             // In progress: the credentials line shows only while some environment is really sending; at the end a summary replaces it.
-            var head = ended ? tmap(JOB_TEXT, j.state) : (sending ? t(tk("job.handoff")) : t(tk("job.deploying")));
+            var head = ended ? (j.state === "done" && allNone ? t(tk("job.doneNoCreds")) : tmap(JOB_TEXT, j.state))
+              : (j.state === "preparing" ? t(tk("job.preparing")) : (sending ? t(tk("job.handoff")) : t(tk("job.deploying"))));
             var kind = j.state === "done" ? "enb-ok" : (j.state === "failed" ? "enb-err" : "");
             progress.append(el("div", kind, head));
+            if (j.error) progress.append(errLine(localizeError(String(j.error))));
+            if (!version && j.versionId) progress.append(el("div", "enb-sub", j.versionCreated ? t("deploy.versionCreated") : t("deploy.versionReused")));
             var tbl = el("table");
-            Object.keys(j.perAgent || {}).forEach(function (aid) {
+            Object.keys(per).forEach(function (aid) {
               var ag = S.agents.filter(function (a) { return a.id === aid; })[0];
-              var p = j.perAgent[aid];
+              var p = per[aid];
               tbl.append(el("tr").append(el("td", "", ag ? (ag.title || ag.identifier || aid) : aid))
                 .append(el("td").append(badge(t("deploy.deployBadge", { state: tmap(DEPLOY_TEXT, p.deploy) }), p.deploy === "done" ? "good" : (p.deploy === "pending" ? "" : "bad"))))
                 .append(el("td").append(credBadge(p.cred))));
             });
             progress.append(tbl);
             if (ended) list.find("input").prop("disabled", false);
-          }, function (j) { return j.state === "done" || j.state === "incomplete" || j.state === "failed"; });
+          }, isEnd);
         }).fail(function (x) { msg.append(errLine(errMsg(x))); });
       } }
     ], { width: 560, onclose: function () { /* polling continues in background; it ends on its own */ } });
-    loadVersions().done(function () {
-      S.versions.forEach(function (v) { vsel.append(el("option", "", titleOf(v)).val(v.id)); });
-      if (!S.versions.length) msg.append(errLine(t("versions.createFirst")));
-    }).fail(function () {
-      msg.append(errLine(S.error.versions || t("err.unreachable")));
-    }).always(function () { vload.remove(); });
-    return d;
   }
 
   function installDialog(a) {

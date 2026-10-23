@@ -65,6 +65,7 @@
     [/^not logged in/, function () { return t("err.notLoggedIn"); }],
     [/^no (enebular )?project selected$/, function () { return t("err.noProject"); }],
     [/^enebular flow differs/, function () { return t("err.flowDiffers"); }],
+    [/^conflict$/, function () { return t("err.conflict"); }],
     [/^no flow is open$/, function () { return t("err.noFlowOpen"); }],
     [/^no backup to restore$/, function () { return t("err.noBackup"); }],
     [/^local admin API timeout$/, function () { return t("err.adminTimeout"); }],
@@ -150,7 +151,7 @@
   }
 
   // ---------- state ----------
-  var S = { loading: {}, req: {}, waiters: {}, draft: { email: "", password: "" }, listsKey: null, status: null, projects: [], flows: [], versions: [], versionsLoaded: false, agents: [], error: {} };
+  var S = { unsaved: null, loading: {}, req: {}, waiters: {}, draft: { email: "", password: "" }, listsKey: null, status: null, projects: [], flows: [], versions: [], versionsLoaded: false, agents: [], error: {} };
   // The Versions section is collapsed by default; the choice is remembered for this browser session only.
   var VERSIONS_OPEN_KEY = "enebular.versionsOpen";
   function versionsOpen() {
@@ -186,10 +187,37 @@
   }
 
   // ---------- save ----------
+  function isConflict(xhr) { return !!(xhr && xhr.status === 409 && xhr.responseJSON && xhr.responseJSON.error === "conflict"); }
+  /**
+   * enebular's flow was changed by someone else: the three choices. Used by save-on-deploy (a notification) and by the
+   * deploy dialog. `done` is called after any choice so the caller can close its UI.
+   */
+  function conflictChoices(h) {
+    return [
+      { text: t("conflict.reopen"), click: function () { h.done(); openFlow({ id: S.status && S.status.openFlow ? S.status.openFlow.id : "", title: S.status && S.status.openFlow ? S.status.openFlow.title : "" }); } },
+      { text: t("conflict.overwrite"), class: "primary", click: function () {
+        h.done();
+        confirmDlg(t("conflict.overwriteTitle"), t("conflict.overwriteConfirm"), t("conflict.overwrite"), h.overwrite);
+      } },
+      { text: t("common.cancel"), click: function () { h.done(); if (h.cancel) h.cancel(); } }
+    ];
+  }
   function sendSave(payload) {
     return api("POST", "save", payload).done(function () {
+      S.unsaved = null; render();
       RED.notify(t("save.saved"), { type: "success", timeout: 2000 });
     }).fail(function (xhr) {
+      if (isConflict(xhr)) {
+        var cn = RED.notify(esc(t("conflict.message")), {
+          type: "warning", timeout: -1,
+          buttons: conflictChoices({
+            done: function () { cn.close(); },
+            overwrite: function () { sendSave(Object.assign({}, payload, { force: true })); },
+            cancel: function () { S.unsaved = { payload: payload }; render(); }
+          })
+        });
+        return;
+      }
       var n = RED.notify(t("save.failed", { error: esc(errMsg(xhr)) }), {
         type: "error", timeout: -1,
         buttons: [
@@ -324,6 +352,10 @@
     }
     if (st.plaintext) {
       root.append(el("div", "enb-warn", t("account.warnPlaintext")));
+    }
+    if (S.unsaved) {
+      root.append(el("div", "enb-warn").append(el("div", "", t("conflict.unsaved")))
+        .append(foc(btn(t("common.retry"), "enb-guard", function () { sendSave(S.unsaved.payload); }), "unsaved-retry")));
     }
     var head = el("div", "enb-row").append(el("span", "enb-grow").append(el("span", "enb-busy", t("common.busy")))).append(foc(btn(t("common.refresh"), "enb-guard", refresh), "refresh"));
     if (S.loading.status) head.find(".enb-grow").append(loadingLine(t("loading.status")));
@@ -618,7 +650,7 @@
     var msg = el("div");
     var c = el("div").append(el("div", "enb-sub", version ? t("deploy.introVersion") : t("deploy.intro"))).append(list).append(warn).append(msg).append(progress);
     var isEnd = function (j) { return j.state === "done" || j.state === "incomplete" || j.state === "failed"; };
-    return dialog(version ? t("deploy.versionTitle", { title: titleOf(version) }) : t("deploy.title"), c, [
+    var dlgRef = dialog(version ? t("deploy.versionTitle", { title: titleOf(version) }) : t("deploy.title"), c, [
       { text: t("common.close"), click: function (dd) { dd.dialog("close"); } },
       { text: t("common.deploy"), guard: true, click: function () {
         msg.empty();
@@ -626,12 +658,19 @@
         if (g) { msg.append(errLine(t(g))); return; }
         var ids = Object.keys(checks).filter(function (k) { return checks[k].prop("checked"); });
         if (!ids.length) { msg.append(errLine(t("err.selectAgent"))); return; }
+        start(ids, false);
+      } }
+    ], { width: 560, onclose: function () { /* polling continues in background; it ends on its own */ } });
+    return dlgRef;
+    function start(ids, force) {
         var req;
         if (version) {
           req = api("POST", "deploy", { versionId: version.id, agentIds: ids });
         } else {
           var flows = RED.nodes.createCompleteNodeSet({ credentials: false });
-          req = api("POST", "deploy-current", { agentIds: ids, packages: collectPackages(flows) });
+          var body = { agentIds: ids, packages: collectPackages(flows) };
+          if (force) body.force = true;
+          req = api("POST", "deploy-current", body);
         }
         req.done(function (r) {
           list.find("input").prop("disabled", true);
@@ -648,6 +687,15 @@
             var kind = j.state === "done" ? "enb-ok" : (j.state === "failed" ? "enb-err" : "");
             progress.append(el("div", kind, head));
             if (j.error) progress.append(errLine(localizeError(String(j.error))));
+            if (j.state === "failed" && j.error === "conflict" && !version) {
+              var ids = Object.keys(per);
+              var bar = el("div", "enb-row");
+              conflictChoices({
+                done: function () { bar.remove(); },
+                overwrite: function () { start(ids, true); }
+              }).forEach(function (ch) { bar.append(btn(ch.text, ch["class"] || "", function () { ch.click(); })); });
+              progress.append(bar);
+            }
             if (!version && j.versionId) progress.append(el("div", "enb-sub", j.versionCreated ? t("deploy.versionCreated") : t("deploy.versionReused")));
             var tbl = el("table");
             Object.keys(per).forEach(function (aid) {
@@ -661,8 +709,7 @@
             if (ended) list.find("input").prop("disabled", false);
           }, isEnd);
         }).fail(function (x) { msg.append(errLine(errMsg(x))); });
-      } }
-    ], { width: 560, onclose: function () { /* polling continues in background; it ends on its own */ } });
+    }
   }
 
   function installDialog(a) {

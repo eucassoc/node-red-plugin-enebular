@@ -42,3 +42,23 @@ describe("deploy dialog flow", () => {
     expect(html).toMatch(/btn\(t\("common\.deploy"\)[\s\S]{0,80}deployDialog\(null\)/);
   });
 });
+
+describe("conflict choices in the sidebar", () => {
+  it("offers reopen / overwrite / cancel in both languages, with the exact labels", () => {
+    expect(ja.conflict.reopen).toBe("enebularの内容を開き直す");
+    expect(ja.conflict.overwrite).toBe("手元の内容で上書き");
+    expect(ja.common.cancel).toBe("キャンセル");
+    expect(en.conflict.reopen).toBe("reopen from enebular");
+    expect(en.conflict.overwrite).toBe("overwrite with local");
+    expect(en.conflict.overwriteConfirm).toMatch(/will be lost/);
+    expect(ja.conflict.overwriteConfirm).toMatch(/失われます/);
+  });
+  it("save-on-deploy and the deploy dialog use the same choices; overwrite saves with force:true; cancel leaves a persistent warning", () => {
+    expect((html.match(/conflictChoices\(/g) ?? []).length).toBeGreaterThanOrEqual(3); // definition + 2 uses
+    expect(html).toContain("{ force: true }");
+    expect(html).toContain("body.force = true");
+    expect(html).toMatch(/S\.unsaved = \{ payload: payload \}/);
+    expect(html).toContain('t("conflict.unsaved")');
+    expect(html).toContain('j.error === "conflict"');
+  });
+});

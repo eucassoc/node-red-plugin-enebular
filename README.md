@@ -44,6 +44,9 @@ cd ~/.node-red && npm install /path/to/node-red-plugin-enebular-0.1.0.tgz
 node-red                                          # 再起動
 ```
 
+### 他の人との同時編集（競合の検出）
+フローを開いたとき、と保存に成功するたびに、enebular 上のフローの目印（ハッシュ。クレデンシャルを除き、ノードの順序を無視）を `.enebular/baselines.json` に記録します。保存の前に enebular 上のフローを読み直し、目印が変わっていて、しかも手元と違うときは**競合**として、何も保存せず 409 `conflict` を返します。サイドバーには「enebularの内容を開き直す」（手元のフローは先にバックアップ）・「手元の内容で上書き」（確認あり。他の人の変更は失われます）・「キャンセル」（「enebular に保存されていません」の警告と再試行ボタンが残ります）が出ます。配信（deploy）の途中の再保存で競合したときも同じ選択肢です。enebular 上が手元と同じ内容なら警告なしで進み、目印がまだ無い（古い版からの更新）ときは、その時点の enebular の内容を目印にして進みます。
+
 ### 使い方
 表示言語は Node-RED の言語設定（ユーザー設定 → 言語）に従います（日本語・英語）。以下のボタン名は英語表示のものです（日本語表示では「ログイン」「開く」「作成」「デプロイ」などになります）。
 
@@ -54,7 +57,7 @@ node-red                                          # 再起動
 5. 実行環境一覧で、プラグインのない実行環境に「install」。インストーラ（ファイルアセット）を配信し、`install-ok` と公開鍵（`pubkey`）を確かめ、指紋を表示します。ファイルアセットは成功・失敗にかかわらず削除します。
    - **導入の最後に、環境変数を変えて実行環境の Node-RED を再起動させます。実行環境がこの変更で再起動するのはフローが動いているときだけです。** フローが動いていない実行環境では、先に何かフローを配信してから「install」してください。
 6. 必要なら「device values」で、その実行環境だけのパスワードなどを入れる。
-7. バージョンと実行環境を選んで「deploy」。配信のあと、クレデンシャルを暗号化して受け渡します。クレデンシャルが何も入っていないフローでは受け渡しを省き（環境変数の変更も再起動も待ちもなし）、「認証情報なし」と表示して完了します。
+7. 実行環境を選んで「deploy」。今のNode-REDで最後にデプロイした内容を配信します（enebular に未保存なら先に保存し、直近のバージョンと同じならそれを、違えば「Node-RED 日時」のバージョンを作ります）。エディタに未デプロイの変更があるときは、先にNode-REDでデプロイするよう案内します。過去のバージョンに戻すときは、バージョンの「このバージョンを配信」を使います。配信のあと、クレデンシャルを暗号化して受け渡します。クレデンシャルが何も入っていないフローでは受け渡しを省き（環境変数の変更も再起動も待ちもなし）、「認証情報なし」と表示して完了します。
 8. 実行環境の鍵が変わると（再導入など）赤い「key changed」と、固定済みの指紋・今の指紋が出ます。その実行環境にはクレデンシャルを送りません。理由が分かっていれば「forget key」で両方の指紋を確かめてから固定済みの鍵を消すと、次の更新で今の鍵を固定します。
 - プロジェクトを切り替えると、開いていたフローとの結び付きは外れます。
 
@@ -121,6 +124,9 @@ cd ~/.node-red && npm install /path/to/node-red-plugin-enebular-0.1.0.tgz
 node-red                                          # restart
 ```
 
+### Concurrent edits (conflict detection)
+When a flow is opened, and after every successful save, a fingerprint of the enebular flow (hash; credentials removed, node order ignored) is stored in `.enebular/baselines.json`. Before each save the enebular flow is read again; if its fingerprint changed **and** it differs from the local flows, that is a conflict: nothing is saved and the route answers 409 `conflict`. The sidebar offers "reopen from enebular" (local flows are backed up first), "overwrite with local" (with a confirmation; the other person's changes are lost) and "cancel" (a "not saved to enebular" warning with a retry button stays). The re-save inside "deploy" gives the same choices. If enebular already holds the same flows as local, the save goes on without a warning; with no fingerprint yet (older install), the current enebular flow becomes the baseline at the first save.
+
 ### Usage
 The sidebar follows the Node-RED editor language (User Settings -> Language): English and Japanese are included. Button names below are the English ones.
 
@@ -131,7 +137,7 @@ The sidebar follows the Node-RED editor language (User Settings -> Language): En
 5. In the execution environment list, click "install" on an execution environment without the plugin. The installer is deployed as a file asset. The plugin confirms `install-ok` and the execution environment's `pubkey`, then shows the key fingerprint. The file asset is deleted whether the install succeeds or fails.
    - **The install ends by restarting the execution environment's Node-RED through an env change, and the execution environment honours that change only while a flow is running.** On an execution environment with no running flow, deploy any flow first, then click "install".
 6. Optionally, enter per-device values ("device values") for that execution environment.
-7. Pick a version and execution environments, then "deploy". Credentials are handed over, encrypted, after the deploy. A flow without any credential value skips the handoff (no env change, no restart, no wait) and shows "no credentials".
+7. Pick execution environments, then "deploy". This deploys what was last deployed in this Node-RED (it is saved to enebular first if needed; the newest version is reused when it is the same, otherwise a "Node-RED <date time>" version is created). If the editor has undeployed changes, it asks you to deploy in Node-RED first. To go back to an older version, use "deploy this version" on that version. Credentials are handed over, encrypted, after the deploy. A flow without any credential value skips the handoff (no env change, no restart, no wait) and shows "no credentials".
 8. When an execution environment's key changes (for example after a reinstall), the execution environment shows a red "key changed" badge with the pinned and the current fingerprint, and credentials are not delivered to it. If you know why it changed, "forget key" shows both fingerprints for confirmation and removes the pinned key; the next refresh pins the current one.
 - Switching to another project unbinds the open flow.
 

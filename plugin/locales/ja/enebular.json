@@ -39,7 +39,8 @@
     "lostJob": "ジョブの状況を取得できなくなりました：__error__",
     "titleRequired": "タイトルは必須です",
     "selectAgent": "実行環境を 1 つ以上選択してください",
-    "saveFailed": "enebular にフローを保存できませんでした：__reason__"
+    "saveFailed": "enebular にフローを保存できませんでした：__reason__",
+    "conflict": "enebular 上のフローが、開いたあとに他の人によって変更されています。"
   },
   "loading": {
     "status": "読み込み中...",
@@ -180,5 +181,13 @@
   },
   "notice": {
     "warning": "enebular: __message__"
+  },
+  "conflict": {
+    "message": "enebular 上のフローが、開いたあとに他の人によって変更されています。何も保存していません。",
+    "reopen": "enebularの内容を開き直す",
+    "overwrite": "手元の内容で上書き",
+    "overwriteTitle": "enebular のフローを上書き",
+    "overwriteConfirm": "enebular 上のフローを、このエディタのフローで上書きしますか？他の人の変更は失われます。",
+    "unsaved": "enebular に保存されていません：enebular 上のフローが他の人によって変更されています。"
   }
 }

@@ -7,7 +7,7 @@ import { LocalStore } from "../../src/store/files";
 import { Vault } from "../../src/store/vault";
 import { Session } from "../../src/local/session";
 import { generateKeyPair, fingerprint, open } from "../../src/crypto/sealed";
-import { parsePluginLines, AgentKeys, Handoff } from "../../src/local/handoff";
+import { logTimeMs, parsePluginLines, AgentKeys, Handoff } from "../../src/local/handoff";
 
 const P = "[enebular-plugin] ";
 let dir: string;
@@ -66,6 +66,25 @@ export async function ready(w: World) {
   await w.session.login("a@b.c", "pw");
   w.session.setProject("P1");
 }
+
+describe("logTimeMs", () => {
+  it("normalizes numbers, numeric strings and ISO strings to ms", () => {
+    expect(logTimeMs(1_700_000_000)).toBe(1_700_000_000_000);
+    expect(logTimeMs(1_700_000_000_000)).toBe(1_700_000_000_000);
+    expect(logTimeMs("1700000000")).toBe(1_700_000_000_000);
+    expect(logTimeMs("2023-11-14T22:13:20.000Z")).toBe(1_700_000_000_000);
+    expect(logTimeMs("nope")).toBeUndefined();
+    expect(logTimeMs(undefined)).toBeUndefined();
+    expect(logTimeMs("")).toBeUndefined();
+  });
+  it("parsePluginLines orders mixed timestamp formats by real time", () => {
+    const r = parsePluginLines([
+      { message: `${P}pubkey NEW`, timestamp: 1_700_000_100 as number },
+      { message: `${P}pubkey OLD`, timestamp: "2023-11-14T22:13:20.000Z" as unknown as number },
+    ]);
+    expect(r.pubkey).toBe("NEW");
+  });
+});
 
 describe("parsePluginLines", () => {
   it("accepts the agent's 'Output: ' prefix on asset-script lines", () => {

@@ -17,13 +17,12 @@ rollback() {
   [ -n "$BACKUP" ] && [ -d "$BACKUP" ] || return 0
   if [ "$INSTALLED_NM" = 1 ]; then rm -rf "$NR/node_modules" || true; fi
   if [ "$MOVED_NM" = 1 ] && [ -d "$BACKUP/node_modules" ]; then mv "$BACKUP/node_modules" "$NR/node_modules" || true; fi
+  # Restore what existed; remove what the install created (files that did not exist originally).
   for f in package.json package-lock.json; do
-    if [ -f "$BACKUP/$f" ]; then cp -p "$BACKUP/$f" "$NR/$f" || true; fi
+    if [ -f "$BACKUP/$f" ]; then cp -p "$BACKUP/$f" "$NR/$f" || true; else rm -f "$NR/$f" || true; fi
   done
-  if [ -f "$BACKUP/settings.js" ]; then
-    rm -rf "$NR/.node-red-config/settings.js" || true
-    cp -p "$BACKUP/settings.js" "$NR/.node-red-config/settings.js" || true
-  fi
+  rm -rf "$NR/.node-red-config/settings.js" || true
+  if [ -f "$BACKUP/settings.js" ]; then cp -p "$BACKUP/settings.js" "$NR/.node-red-config/settings.js" || true; fi
 }
 
 on_exit() {
@@ -41,6 +40,8 @@ trap on_exit EXIT
 STEP="custom NODE_RED_COMMAND"
 if [ -n "${NODE_RED_COMMAND:-}" ]; then exit 1; fi
 
+STEP="node not found"
+command -v node >/dev/null 2>&1 || exit 1
 STEP="node too old"
 NODE_V="$(node -v)"
 NODE_V="${NODE_V#v}"
@@ -66,7 +67,7 @@ CFG="$NR/.node-red-config"
 
 # 2. Backup
 STEP="backup"
-BACKUP="$NR/.enebular-backup-$(date +%Y%m%d-%H%M%S)"
+BACKUP="$NR/.enebular-backup-$(date +%Y%m%d-%H%M%S)-$$"
 mkdir -p "$BACKUP"
 for f in package.json package-lock.json; do
   if [ -f "$NR/$f" ]; then cp -p "$NR/$f" "$BACKUP/$f"; fi
@@ -112,12 +113,10 @@ cat > "$CFG/settings.js" <<'JS'
 module.exports = { userDir: __dirname, httpAdminRoot: false, enebular: { role: "agent" }, logging: { console: { level: "info" } } }
 JS
 
-# 6. Done: keep only the newest backup
+# 6. Done. Announce success first; the cleanup after it is best-effort. All backups are kept
+# (the first one is the only copy of the original pre-plugin runtime).
 STEP="finish"
 FINISHED=1
-rm -rf "$STAGING"
-for b in "$NR"/.enebular-backup-*; do
-  [ "$b" = "$BACKUP" ] || rm -rf "$b"
-done
 say "install-ok $VERSION"
+rm -rf "$STAGING" || true
 exit 0

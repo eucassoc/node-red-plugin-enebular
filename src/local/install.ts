@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { createFileVersion, deleteAsset, deployFile, getAgent, getAgentLogs, putAgentEnv, uploadFileAsset } from "../enebular/api";
 import type { SerialQueue } from "../ops/queue";
-import { parsePluginLines } from "./handoff";
+import { logsSince, parsePluginLines } from "./handoff";
 import type { Session } from "./session";
 
 const run = promisify(execFile);
@@ -16,6 +16,7 @@ const ENV_RESTART = "ENEBULAR_PLUGIN_RESTART";
 const ASSET_NAME = "enebular-plugin-installer.sh";
 const DEST_PATH = "enebular-plugin";
 const MAX_TIME_S = 1800;
+// 3 attempts in total (not 3 retries after the first try).
 const DELETE_ATTEMPTS = 3;
 const DELETE_RETRY_MS = 1000;
 const MARKER = "__PAYLOAD__";
@@ -27,7 +28,8 @@ export async function buildInstaller(pkgDir: string): Promise<Buffer> {
   const script = await readFile(join(pkgDir, "installer", "install.sh"));
   const tmp = await mkdtemp(join(tmpdir(), "enebular-pack-"));
   try {
-    const { stdout } = await run("npm", ["pack", "--json", "--pack-destination", tmp], { cwd: pkgDir, maxBuffer: 16 * 1024 * 1024 });
+    // --ignore-scripts: prepack (tsc) cannot run in an npm-installed copy (no typescript, no src/); dist/ is already built.
+    const { stdout } = await run("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", tmp], { cwd: pkgDir, maxBuffer: 16 * 1024 * 1024 });
     const filename = (JSON.parse(stdout) as { filename: string }[])[0]?.filename;
     if (!filename) throw new Error("npm pack produced no file");
     const tgz = await readFile(join(tmp, filename));
@@ -126,7 +128,7 @@ export class InstallService {
     for (;;) {
       await this.sleep(this.pollMs);
       const logs = await getAgentLogs(this.s.client(), pid, agentId);
-      result = parsePluginLines(logs.filter((l) => l.timestamp >= startedAt - CLOCK_SLACK_MS)).install;
+      result = parsePluginLines(logsSince(logs, startedAt - CLOCK_SLACK_MS)).install;
       if (result || this.now() >= deadline) break;
     }
     if (!result) return { ok: false, detail: "install timed out waiting for the agent" };
@@ -142,7 +144,7 @@ export class InstallService {
       for (;;) {
         await this.sleep(this.pollMs);
         const logs = await getAgentLogs(this.s.client(), pid, agentId);
-        if (parsePluginLines(logs.filter((l) => l.timestamp >= restartedAt - CLOCK_SLACK_MS)).pubkey) { seen = true; break; }
+        if (parsePluginLines(logsSince(logs, restartedAt - CLOCK_SLACK_MS)).pubkey) { seen = true; break; }
         if (this.now() >= pkDeadline) break;
       }
     } catch (e) {

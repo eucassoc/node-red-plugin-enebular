@@ -7,6 +7,7 @@ import { fakeFetch, Call } from "../helpers/fakeFetch";
 import { LocalStore } from "../../src/store/files";
 import { Session } from "../../src/local/session";
 import { SerialQueue } from "../../src/ops/queue";
+import { logsSince } from "../../src/local/handoff";
 import { InstallService, buildInstaller } from "../../src/local/install";
 
 const P = "[enebular-plugin] ";
@@ -67,6 +68,18 @@ const settle = async (svc: InstallService, id: string) => {
   return svc.job(id)!;
 };
 const deletes = (f: { calls: Call[] }) => f.calls.filter((c) => c.method === "DELETE");
+
+describe("InstallService log timestamps", () => {
+  it("accepts seconds, numeric strings and ISO strings; keeps unparsable", async () => {
+    const t = setup({ installLine: "install-ok 0.1.0", pubkey: true });
+    // an install-ok in seconds-format 5 min before start must be treated as stale; same line with unparsable time is fresh
+    expect(logsSince([{ timestamp: 1000 }, { timestamp: "2001-01-01T00:00:00Z" }, { timestamp: "oops" }, { timestamp: String(1_700_000_000_000) }], 1_600_000_000_000)).toEqual([
+      { timestamp: "oops" },
+      { timestamp: String(1_700_000_000_000) },
+    ]);
+    expect(t).toBeDefined();
+  });
+});
 
 describe("InstallService", () => {
   it("deletes asset on success", async () => {
@@ -146,6 +159,24 @@ describe("InstallService", () => {
 });
 
 describe("buildInstaller", () => {
+  it("still packs when prepack fails and ships dist/ and plugin/ (npm-installed layout)", async () => {
+    const pkg = mkdtempSync(join(tmpdir(), "enb-real-"));
+    const real = JSON.parse(readFileSync(resolve(__dirname, "../../package.json"), "utf8"));
+    expect(real.scripts.prepack).toBeTruthy();
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ ...real, scripts: { prepack: "exit 1" }, devDependencies: {} }));
+    for (const f of ["dist/index.js", "plugin/enebular.js", "plugin/enebular.html", "installer/install.sh"]) {
+      mkdirSync(join(pkg, f, ".."), { recursive: true });
+      writeFileSync(join(pkg, f), "x");
+    }
+    const buf = await buildInstaller(pkg);
+    const file = join(dir, "real.sh");
+    writeFileSync(file, buf);
+    const r = spawnSync("bash", ["-c", `sed -n '/^__PAYLOAD__$/,$p' "$0" | tail -n +2 | (base64 -d 2>/dev/null || base64 -D) > out.tgz && tar -tzf out.tgz`, file], { cwd: dir, encoding: "utf8" });
+    expect(r.stdout).toContain("package/dist/index.js");
+    expect(r.stdout).toContain("package/plugin/enebular.js");
+    expect(r.stdout).toContain("package/installer/install.sh");
+  });
+
   it("payload extracts to a valid tarball", async () => {
     const pkg = mkdtempSync(join(tmpdir(), "enb-pkg-"));
     writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "tiny-plugin", version: "9.9.9", files: ["installer"] }));

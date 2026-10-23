@@ -13,6 +13,30 @@ const REMOVE_ATTEMPTS = 3;
 const REMOVE_RETRY_MS = 1000;
 const ID = /^[A-Za-z0-9_-]+$/;
 
+/**
+ * Normalizes an agent log timestamp to epoch ms. The real format is unverified (Task 10), so accept
+ * seconds or ms numbers, numeric strings and ISO strings; anything unparsable returns undefined.
+ */
+export function logTimeMs(t: unknown): number | undefined {
+  let n: number;
+  let numeric = true;
+  if (typeof t === "number") n = t;
+  else if (typeof t === "string" && t.trim() !== "") {
+    if (/^\s*-?\d+(\.\d+)?\s*$/.test(t)) n = Number(t);
+    else { n = Date.parse(t); numeric = false; }
+  } else return undefined;
+  if (!Number.isFinite(n)) return undefined;
+  return numeric && n < 1e12 ? n * 1000 : n;
+}
+
+/** Keeps log lines at or after `sinceMs` (minus slack); lines with an unparsable timestamp are kept (treated as fresh). */
+export function logsSince<T extends { timestamp: unknown }>(logs: T[], sinceMs: number): T[] {
+  return logs.filter((l) => {
+    const t = logTimeMs(l.timestamp);
+    return t === undefined || t >= sinceMs;
+  });
+}
+
 export type PluginLines = {
   pubkey?: string;
   acks: { flowId: string; sentAt: number }[];
@@ -22,7 +46,8 @@ export type PluginLines = {
 /** Parses the agent's `[enebular-plugin] ...` log lines. The latest pubkey / install line wins; all acks are kept. */
 export function parsePluginLines(logs: { message: string; timestamp: number }[]): PluginLines {
   const out: PluginLines = { acks: [] };
-  const ordered = logs.map((l, i) => ({ l, i })).sort((a, b) => a.l.timestamp - b.l.timestamp || a.i - b.i);
+  const key = (l: { timestamp: number }) => logTimeMs(l.timestamp) ?? Number.MAX_SAFE_INTEGER;
+  const ordered = logs.map((l, i) => ({ l, i })).sort((a, b) => key(a.l) - key(b.l) || a.i - b.i);
   for (const { l } of ordered) {
     for (const raw of String(l.message).split("\n")) {
       // The agent logs asset-script output as "Output: <line>" (file-asset execSpawn), so accept that prefix too.

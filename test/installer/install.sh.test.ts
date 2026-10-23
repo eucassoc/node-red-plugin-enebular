@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -111,11 +111,55 @@ describe("install.sh", () => {
 
   it("rolls back a failure after the swap", () => {
     // settings.js dir becomes unwritable-by-replacement: make settings.js a directory so the rewrite fails
-    exe(join(bin, "npm"), `mkdir -p node_modules/.bin; : > node_modules/.bin/node-red; chmod +x node_modules/.bin/node-red\nrm -rf "${nr()}/.node-red-config/settings.js"; mkdir "${nr()}/.node-red-config/settings.js"`);
+    exe(join(bin, "npm"), `mkdir -p node_modules/.bin; : > node_modules/.bin/node-red; chmod +x node_modules/.bin/node-red\nmkdir -p node_modules/node-red-plugin-enebular; echo '{"version":"0.1.0"}' > node_modules/node-red-plugin-enebular/package.json\nrm -rf "${nr()}/.node-red-config/settings.js"; mkdir "${nr()}/.node-red-config/settings.js"`);
     const r = run();
     expect(r.code).toBe(1);
-    expect(r.out).toContain("install-fail");
+    expect(r.out).toContain("install-fail settings");
     expect(readFileSync(join(nr(), "node_modules/.bin/node-red"), "utf8")).toBe("OLD");
+    expect(readFileSync(join(nr(), ".node-red-config/settings.js"), "utf8")).toBe("// old settings");
+    expect(readFileSync(join(nr(), "package.json"), "utf8")).toBe('{"name":"old"}');
+    expect(readFileSync(join(nr(), "package-lock.json"), "utf8")).toBe('{"lock":"old"}');
+  });
+
+  it("rollback removes files that did not exist originally", () => {
+    rmSync(join(nr(), "package-lock.json"));
+    rmSync(join(nr(), ".node-red-config/settings.js"));
+    exe(
+      join(bin, "npm"),
+      `mkdir -p node_modules/.bin; : > node_modules/.bin/node-red; chmod +x node_modules/.bin/node-red\nmkdir -p node_modules/node-red-plugin-enebular; echo '{"version":"0.1.0"}' > node_modules/node-red-plugin-enebular/package.json\necho NEWLOCK > package-lock.json\nmkdir "${nr()}/.node-red-config/settings.js"`,
+    );
+    const r = run();
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("install-fail settings");
+    expect(existsSync(join(nr(), "package-lock.json"))).toBe(false);
+    expect(existsSync(join(nr(), ".node-red-config/settings.js"))).toBe(false);
+    expect(readFileSync(join(nr(), "package.json"), "utf8")).toBe('{"name":"old"}');
+    expect(readFileSync(join(nr(), "node_modules/.bin/node-red"), "utf8")).toBe("OLD");
+  });
+
+  it("keeps every backup across installs", () => {
+    expect(run().code).toBe(0);
+    expect(run().code).toBe(0);
+    const backups = readdirSync(nr()).filter((n) => n.startsWith(".enebular-backup-"));
+    expect(backups).toHaveLength(2);
+    const olds = backups.map((b) => existsSync(join(nr(), b, "node_modules/.bin/node-red")) && readFileSync(join(nr(), b, "node_modules/.bin/node-red"), "utf8"));
+    expect(olds).toContain("OLD");
+  });
+
+  it("reports node not found (not node too old)", () => {
+    const only = join(root, "onlybin");
+    mkdirSync(only);
+    for (const t of ["sed", "tail", "base64", "date", "cp", "mv", "rm", "mkdir", "cat", "dirname", "head"]) {
+      const w = spawnSync("sh", ["-c", `command -v ${t}`], { encoding: "utf8" }).stdout.trim();
+      symlinkSync(w, join(only, t));
+    }
+    const r = spawnSync("/bin/bash", [join(assets, "enebular-plugin/install.sh")], {
+      env: { PATH: only, ENEBULAR_ASSETS_DATA_PATH: assets },
+      encoding: "utf8",
+    });
+    expect(r.status).toBe(1);
+    expect(`${r.stdout}${r.stderr}`).toContain("install-fail node not found");
+    expect(`${r.stdout}${r.stderr}`).not.toContain("node too old");
   });
 
   it("fails when the new node-red binary is missing", () => {

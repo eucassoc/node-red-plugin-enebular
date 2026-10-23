@@ -31,9 +31,11 @@ describe("bootAgent", () => {
   it("creates key once and prints pubkey each boot", () => {
     boot();
     const first = pubOf();
+    expect(lines).toContain(P + `pubkey ${first}`);
     lines = [];
     boot();
     expect(pubOf()).toBe(first);
+    expect(lines).toContain(P + `pubkey ${first}`);
     expect(readFileSync(join(dir, ".enebular/agent-key.json"), "utf8")).toContain("privateKey");
   });
 
@@ -116,6 +118,55 @@ describe("bootAgent", () => {
       expect(lines.some((l) => l.includes("cred-ack"))).toBe(false);
     }
     expect(existsSync(join(dir, "flows_cred.json"))).toBe(false);
+  });
+
+  it("cred path follows flowFile name (myflows.json -> myflows_cred.json)", () => {
+    writeFileSync(join(dir, "myflows.json"), JSON.stringify([{ id: "n1", type: "x" }]));
+    const b = (env: NodeJS.ProcessEnv) => bootAgent({ userDir: dir, flowFile: "myflows.json", secret: SECRET, env, print });
+    b({});
+    b({ ENEBULAR_PLUGIN_CRED: bundle(pubOf()) });
+    expect(existsSync(join(dir, "flows_cred.json"))).toBe(false);
+    const j = JSON.parse(readFileSync(join(dir, "myflows_cred.json"), "utf8"));
+    expect(decryptNr(SECRET, j.$)).toEqual({ n1: { user: "u", password: "p" } });
+  });
+
+  it("honours explicit credentialsFile", () => {
+    writeFlows(["n1"]);
+    const b = (env: NodeJS.ProcessEnv) => bootAgent({ userDir: dir, flowFile: "flows.json", credentialsFile: "custom.json", secret: SECRET, env, print });
+    b({});
+    b({ ENEBULAR_PLUGIN_CRED: bundle(pubOf()) });
+    expect(existsSync(join(dir, "flows_cred.json"))).toBe(false);
+    expect(decryptNr(SECRET, JSON.parse(readFileSync(join(dir, "custom.json"), "utf8")).$)).toEqual({ n1: { user: "u", password: "p" } });
+  });
+
+  it("encrypted vault file that cannot be decrypted: error for that flow, other flows still overlaid", () => {
+    writeFlows(["n1", "n2"]);
+    boot();
+    new Vault(new LocalStore(dir, "other-secret")).setShared("BAD", { n1: { user: "evil" } });
+    new Vault(new LocalStore(dir, SECRET)).setShared("GOOD", { n2: { user: "good" } });
+    lines = [];
+    boot();
+    expect(lines).toContain(P + "error cannot decrypt stored credentials for BAD");
+    expect(readCred()).toEqual({ n2: { user: "good" } });
+  });
+
+  it("plain vault file written before the secret was known is re-sealed", () => {
+    writeFlows(["n1"]);
+    boot({}, undefined);
+    new Vault(new LocalStore(dir, false)).setShared("F1", { n1: { user: "plainu" } });
+    lines = [];
+    boot({}, SECRET);
+    expect(lines.some((l) => l.includes("error"))).toBe(false);
+    expect(new Vault(new LocalStore(dir, SECRET)).getShared("F1")).toEqual({ n1: { user: "plainu" } });
+  });
+
+  it("invalid-JSON decrypted payload prints no payload content", () => {
+    writeFlows(["n1"]);
+    boot();
+    lines = [];
+    boot({ ENEBULAR_PLUGIN_CRED: seal(pubOf(), Buffer.from("{SECRETPAYLOAD not json"), fingerprint(pubOf())) });
+    expect(lines).toContain(P + "error credential bundle rejected: malformed credential bundle");
+    expect(lines.join("\n")).not.toContain("SECRETPAYLOAD");
   });
 
   it("does not print private key or plaintext creds", () => {

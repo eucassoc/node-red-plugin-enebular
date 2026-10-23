@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { decryptNr, encryptNr } from "../crypto/nrcred";
 import { fingerprint, generateKeyPair, open } from "../crypto/sealed";
@@ -16,6 +16,8 @@ const UNSAFE = new Set(["__proto__", "constructor", "prototype"]);
 export type BootOpts = {
   userDir: string;
   flowFile: string; // default "flows.json"
+  /** Explicit credentials file (settings.credentialsFile); relative paths resolve against userDir. */
+  credentialsFile?: string;
   /** The device's credentialSecret. false = plaintext; undefined/"" = not known (yet). */
   secret: string | false | undefined;
   env: NodeJS.ProcessEnv;
@@ -42,6 +44,16 @@ function writeAtomic(path: string, body: unknown): void {
   }
 }
 
+/** Mirrors Node-RED: explicit credentialsFile, else "<flow base>_cred<ext>" in userDir if present, else next to the flow file. */
+function credFilePath(userDir: string, flowFile: string, credentialsFile?: string): string {
+  if (credentialsFile) return isAbsolute(credentialsFile) ? credentialsFile : resolve(userDir, credentialsFile);
+  const flowPath = resolve(userDir, flowFile || "flows.json");
+  const ext = extname(flowPath);
+  const name = basename(flowPath, ext) + "_cred" + ext;
+  const inUserDir = join(userDir, name);
+  return existsSync(inUserDir) ? inUserDir : join(dirname(flowPath), name);
+}
+
 /** Synchronous; never throws. Must finish before Node-RED reads flows_cred.json. */
 export function bootAgent(o: BootOpts): void {
   const out = (m: string) => o.print(PREFIX + m);
@@ -56,12 +68,12 @@ export function bootAgent(o: BootOpts): void {
     }
     out(`pubkey ${key.publicKey}`);
 
-    const credPath = join(o.userDir, "flows_cred.json");
+    const credPath = credFilePath(o.userDir, o.flowFile, o.credentialsFile);
     let existing: unknown;
     try {
       existing = readCredFile(credPath);
     } catch {
-      return fail("flows_cred.json is not valid JSON");
+      return out("error credentials file is not valid JSON");
     }
 
     const secretKnown = o.secret === false || (typeof o.secret === "string" && o.secret !== "");
@@ -77,7 +89,8 @@ export function bootAgent(o: BootOpts): void {
     // Collect vault values for node ids present in the flow file.
     const flowPath = resolve(o.userDir, o.flowFile || "flows.json");
     if (!existsSync(flowPath)) return;
-    const flows = JSON.parse(readFileSync(flowPath, "utf8"));
+    let flows: unknown;
+    try { flows = JSON.parse(readFileSync(flowPath, "utf8")); } catch { return out("error flow file is not valid JSON"); }
     const ids = new Set<string>(Array.isArray(flows) ? flows.filter((n) => isObj(n) && typeof n.id === "string").map((n) => n.id) : []);
     const fromVault: Creds = {};
     for (const f of store.list("credentials")) {
@@ -89,7 +102,14 @@ export function bootAgent(o: BootOpts): void {
         c = vault.getShared(flowId);
       } catch (e) {
         if (!secretKnown || secret === false) throw e;
-        // Stored before the secret was known (plain): read it and re-seal under the secret.
+        // Stored before the secret was known (plain): re-seal under the secret.
+        // Only fall back when the raw file is genuinely plain; otherwise it is a decryption failure.
+        let raw: unknown;
+        try { raw = JSON.parse(readFileSync(join(o.userDir, ".enebular", "credentials", f), "utf8")); } catch { raw = undefined; }
+        if (raw === undefined || hasEnc(raw)) {
+          out(`error cannot decrypt stored credentials for ${flowId}`);
+          continue;
+        }
         const plain = new Vault(new LocalStore(o.userDir, false)).getShared(flowId);
         vault.setShared(flowId, plain);
         c = plain;
@@ -128,7 +148,10 @@ function receive(
 ): void {
   try {
     // aad is always the fingerprint of this agent's own public key (R1).
-    const msg = JSON.parse(open(priv, bundle, fingerprint(pub)).toString("utf8"));
+    let plain: Buffer;
+    try { plain = open(priv, bundle, fingerprint(pub)); } catch { throw new Error("cannot decrypt"); }
+    let msg: any;
+    try { msg = JSON.parse(plain.toString("utf8")); } catch { throw new Error("malformed credential bundle"); }
     if (!isObj(msg) || typeof msg.flowId !== "string" || !ID.test(msg.flowId) || typeof msg.sentAt !== "number" ||
       !Number.isFinite(msg.sentAt) || !isObj(msg.creds)) throw new Error("malformed credential bundle");
     const state = meta.readJson<Record<string, number>>(STATE_FILE) ?? {};
@@ -138,6 +161,7 @@ function receive(
     meta.writeJson(STATE_FILE, { ...state, [msg.flowId]: msg.sentAt });
     out(`cred-ack ${msg.flowId} ${msg.sentAt}`);
   } catch (e) {
-    fail(new Error(`credential bundle rejected: ${(e as Error)?.message ?? "unknown"}`));
+    const m = (e as Error)?.message;
+    fail(new Error(`credential bundle rejected: ${m === "cannot decrypt" || m === "malformed credential bundle" ? m : "unknown"}`));
   }
 }

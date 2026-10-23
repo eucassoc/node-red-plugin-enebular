@@ -559,6 +559,8 @@
   var CRED_TEXT = {
     acked: [tk("cred.acked"), "good"],
     pending: [tk("cred.pending"), ""],
+    sending: [tk("cred.sending"), "info"],
+    none: [tk("cred.none"), ""],
     skipped: [tk("cred.skipped"), "bad"],
     timeout: [tk("cred.timeout"), "bad"],
     "no-pubkey": [tk("cred.noPubkey"), "bad"],
@@ -618,8 +620,12 @@
           stopPoll = pollJob(r.jobId, function (j, e) {
             progress.empty();
             if (!j) { progress.append(errLine(t("err.lostJob", { error: e }))); return; }
+            var ended = j.state === "done" || j.state === "incomplete" || j.state === "failed";
+            var sending = Object.keys(j.perAgent || {}).some(function (k) { return j.perAgent[k].cred === "sending"; });
+            // In progress: the credentials line shows only while some environment is really sending; at the end a summary replaces it.
+            var head = ended ? tmap(JOB_TEXT, j.state) : (sending ? t(tk("job.handoff")) : t(tk("job.deploying")));
             var kind = j.state === "done" ? "enb-ok" : (j.state === "failed" ? "enb-err" : "");
-            progress.append(el("div", kind, tmap(JOB_TEXT, j.state)));
+            progress.append(el("div", kind, head));
             var tbl = el("table");
             Object.keys(j.perAgent || {}).forEach(function (aid) {
               var ag = S.agents.filter(function (a) { return a.id === aid; })[0];
@@ -629,7 +635,7 @@
                 .append(el("td").append(credBadge(p.cred))));
             });
             progress.append(tbl);
-            if (j.state === "done" || j.state === "incomplete" || j.state === "failed") list.find("input").prop("disabled", false);
+            if (ended) list.find("input").prop("disabled", false);
           }, function (j) { return j.state === "done" || j.state === "incomplete" || j.state === "failed"; });
         }).fail(function (x) { msg.append(errLine(errMsg(x))); });
       } }

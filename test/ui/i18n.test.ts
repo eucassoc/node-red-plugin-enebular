@@ -36,6 +36,12 @@ describe("sidebar message catalogs", () => {
   it("placeholders use the editor's __name__ syntax (not {{name}})", () => {
     for (const [k, v] of [...Object.entries(en), ...Object.entries(ja)]) expect(v, k).not.toMatch(/\{\{|\}\}/);
   });
+  it("terminology: execution environment (ja: 実行環境), never agent / エージェント", () => {
+    for (const [k, v] of Object.entries(ja)) expect(v, `ja ${k}`).not.toContain("エージェント");
+    for (const [k, v] of Object.entries(en)) expect(v.replace(/enebular-agent/g, ""), `en ${k}`).not.toMatch(/\bagents?\b/i);
+    expect(ja["agents.heading"]).toBe("実行環境");
+    expect(en["agents.heading"]).toBe("Execution environments");
+  });
   it("no empty messages", () => {
     for (const [k, v] of Object.entries({ ...en })) expect(v.trim(), `en ${k}`).not.toBe("");
     for (const [k, v] of Object.entries({ ...ja })) expect(v.trim(), `ja ${k}`).not.toBe("");

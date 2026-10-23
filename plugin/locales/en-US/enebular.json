@@ -1,5 +1,7 @@
 {
-  "tab": { "name": "enebular" },
+  "tab": {
+    "name": "enebular"
+  },
   "common": {
     "cancel": "cancel",
     "close": "close",
@@ -36,7 +38,7 @@
     "loginFailed": "Login to enebular failed (__status__).",
     "lostJob": "Lost track of the job: __error__",
     "titleRequired": "Title is required",
-    "selectAgent": "Select at least one agent"
+    "selectAgent": "Select at least one execution environment"
   },
   "loading": {
     "status": "Loading...",
@@ -47,7 +49,7 @@
     "restoring": "Restoring flows...",
     "projects": "Loading projects...",
     "flows": "Loading flows...",
-    "agents": "Loading agents...",
+    "agents": "Loading execution environments...",
     "versions": "Loading versions..."
   },
   "account": {
@@ -97,15 +99,15 @@
     "createFirst": "Create a version first"
   },
   "agents": {
-    "heading": "Agents",
-    "none": "No agents.",
+    "heading": "Execution environments",
+    "none": "No execution environments.",
     "keyChanged": "key changed",
     "overrides": "overrides",
     "pinned": "pinned __pinned__ / now __now__",
     "forgetKey": "forget key",
     "deviceValues": "device values",
-    "forgetTitle": "Agent key changed: __name__",
-    "forgetBody": "This agent now reports a different public key than the one pinned here. Credentials are not delivered to it until you accept the new key.",
+    "forgetTitle": "Execution environment key changed: __name__",
+    "forgetBody": "This execution environment now reports a different public key than the one pinned here. Credentials are not delivered to it until you accept the new key.",
     "pinnedLabel": "pinned",
     "nowLabel": "now",
     "forgetAdvice": "Accept the new key only if you know why it changed (for example the plugin was reinstalled on the device). Compare the new fingerprint with the one the device prints at boot ([enebular-plugin] pubkey line).",
@@ -113,9 +115,9 @@
     "forgotten": "Pinned key removed; the current key is pinned on the next refresh"
   },
   "deploy": {
-    "title": "Deploy to agents",
-    "noAgents": "No agents",
-    "warnNoPlugin": "Some selected agents have no plugin: the flow is deployed there, but its credentials will NOT be delivered.",
+    "title": "Deploy to execution environment",
+    "noAgents": "No execution environments",
+    "warnNoPlugin": "Some selected execution environments have no plugin: the flow is deployed there, but its credentials will NOT be delivered.",
     "deployBadge": "deploy: __state__"
   },
   "deployState": {
@@ -126,27 +128,29 @@
   },
   "job": {
     "deploying": "deploying...",
-    "handoff": "delivering credentials...",
-    "done": "done",
-    "incomplete": "flow deployed, but credentials were not delivered to some agents",
+    "handoff": "sending credentials...",
+    "done": "completed",
+    "incomplete": "partly done: credentials were not delivered to some execution environments",
     "failed": "failed"
   },
   "cred": {
     "acked": "credentials delivered",
-    "pending": "pending",
+    "pending": "waiting",
     "skipped": "skipped (deploy did not finish)",
-    "timeout": "agent did not confirm in time",
-    "noPubkey": "agent not ready / plugin not installed (credentials not delivered)",
-    "keyChanged": "agent key changed - not delivered"
+    "timeout": "execution environment did not confirm in time",
+    "noPubkey": "execution environment not ready / plugin not installed (credentials not delivered)",
+    "keyChanged": "execution environment key changed - not delivered",
+    "sending": "sending credentials (up to 5 min)",
+    "none": "no credentials"
   },
   "install": {
     "title": "Install plugin: __name__",
-    "confirm": "Installing the plugin on this agent deploys an installer file and restarts Node-RED there. Continue?",
+    "confirm": "Installing the plugin on this execution environment deploys an installer file and restarts Node-RED there. Continue?",
     "progress": "Install in progress. This can take several minutes.",
     "state": "state: __state__",
     "uploading": "uploading",
     "deploying": "deploying",
-    "waiting": "waiting for the agent",
+    "waiting": "waiting for the execution environment",
     "restarting": "restarting",
     "done": "done",
     "failed": "failed"

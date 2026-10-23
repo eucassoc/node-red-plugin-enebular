@@ -184,11 +184,21 @@ describe("Handoff", () => {
     expect(w.state.puts).toHaveLength(2);
     expect(w.state.puts[1]).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
   });
-  it("first PUT failure: no removal attempt, error propagates", async () => {
+  it("first PUT failure still attempts removal and propagates the original error", async () => {
     const w = world({ dir, failPut: [1] });
     await ready(w);
-    await expect(w.handoff.send("F1", "A1")).rejects.toThrow();
-    expect(w.state.putCount).toBe(1);
+    await expect(w.handoff.send("F1", "A1")).rejects.toThrow(/500|fail/i);
+    expect(w.state.putCount).toBe(2);
+    expect(w.state.puts).toHaveLength(1);
+    expect(w.state.puts[0]).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
+  });
+  it("first PUT and removal both failing surfaces both errors", async () => {
+    const w = world({ dir, failPut: [1, 2, 3, 4] });
+    await ready(w);
+    const e: any = await w.handoff.send("F1", "A1").then(() => undefined, (x) => x);
+    expect(e).toBeInstanceOf(AggregateError);
+    expect(e.errors).toHaveLength(2);
+    expect(w.state.putCount).toBe(4);
   });
   it("removal retried up to 3 times then surfaced", async () => {
     const w = world({ dir, failPut: [2, 3, 4] });

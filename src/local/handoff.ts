@@ -132,8 +132,17 @@ export class Handoff {
     const bundle = seal(key.publicKey, plain, key.fingerprint);
     if (Buffer.byteLength(bundle, "utf8") > MAX_ENV_VALUE_BYTES) throw new Error("credential bundle too large");
 
-    // If this PUT fails we rethrow without a removal attempt (per ruling).
-    await putAgentEnv(c, pid, agentId, { ...(agent.envVariables ?? {}), [ENV_MARK]: "1", [ENV_CRED]: bundle });
+    // The PUT may have been applied server-side even if it threw, so on failure still remove, then rethrow (R4).
+    try {
+      await putAgentEnv(c, pid, agentId, { ...(agent.envVariables ?? {}), [ENV_MARK]: "1", [ENV_CRED]: bundle });
+    } catch (putErr) {
+      try {
+        await this.removeCred(pid, agentId);
+      } catch (rmErr) {
+        throw new AggregateError([putErr, rmErr], `credential PUT failed and cleanup failed: ${(putErr as Error)?.message}; ${(rmErr as Error)?.message}`);
+      }
+      throw putErr;
+    }
     try {
       return await this.waitForAck(pid, agentId, flowId, sentAt);
     } finally {

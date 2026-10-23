@@ -6,7 +6,7 @@ import type { Session } from "./session";
 
 export type AgentJobState = { deploy: string; cred: string };
 export type Job = {
-  state: "deploying" | "handoff" | "done" | "failed";
+  state: "deploying" | "handoff" | "done" | "incomplete" | "failed";
   perAgent: Record<string, AgentJobState>;
 };
 
@@ -66,6 +66,7 @@ export class DeployService {
   }
 
   start(fid: string, versionId: string, agentIds: string[]): string {
+    for (const a of agentIds) if (typeof a !== "string" || !/^[A-Za-z0-9_-]+$/.test(a)) throw new Error(`invalid agentId: ${JSON.stringify(a)}`);
     const jobId = randomBytes(8).toString("hex");
     const job: Job = {
       state: "deploying",
@@ -98,17 +99,19 @@ export class DeployService {
       }
       job.state = "handoff";
       let bad = false;
+      let incomplete = false;
       for (const a of agentIds) {
         const st = job.perAgent[a];
         if (st.deploy !== "done") { st.cred = "skipped"; bad = true; continue; }
         try {
           st.cred = await this.handoff.send(fid, a);
+          if (st.cred !== "acked") incomplete = true;
         } catch (e) {
           st.cred = `error: ${e instanceof Error ? e.message : String(e)}`;
           bad = true;
         }
       }
-      job.state = bad ? "failed" : "done";
+      job.state = bad ? "failed" : incomplete ? "incomplete" : "done";
     } catch (e) {
       for (const st of Object.values(job.perAgent)) {
         if (st.deploy === "pending") st.deploy = "failed";

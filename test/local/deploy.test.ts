@@ -112,6 +112,21 @@ describe("DeployService", () => {
     const j2 = await settle(t2.svc, t2.svc.start("F1", "V1", ["A"]));
     expect(j2.state).toBe("failed");
   });
+  it("incomplete when a handoff is not acked", async () => {
+    const t = setup(() => [dep("succeeded")]);
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const orig = t.svc as any;
+    orig.handoff.send = async (_f: string, a: string) => (a === "A" ? "acked" : "timeout");
+    const job = await settle(t.svc, t.svc.start("F1", "V1", ["A", "B"]));
+    expect(job.state).toBe("incomplete");
+    expect(job.perAgent.B.cred).toBe("timeout");
+  });
+  it("rejects invalid agent ids before any request", () => {
+    const t = setup(() => []);
+    expect(() => t.svc.start("F1", "V1", ["A", "../x"])).toThrow(/invalid agentId/);
+    expect(t.f.calls).toHaveLength(0);
+  });
   it("unknown job id", () => {
     const t = setup(() => []);
     expect(t.svc.job("nope")).toBeUndefined();

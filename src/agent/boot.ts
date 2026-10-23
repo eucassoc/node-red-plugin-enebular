@@ -66,6 +66,16 @@ function credFilePath(userDir: string, flowFile: string, credentialsFile?: strin
   return existsSync(inUserDir) ? inUserDir : join(dirname(flowPath), name);
 }
 
+/** The installed plugin's package.json version (dist/agent -> package root), or undefined. */
+function pluginVersion(): string | undefined {
+  try {
+    const v = (JSON.parse(readFileSync(join(__dirname, "..", "..", "package.json"), "utf8")) as { version?: unknown }).version;
+    return typeof v === "string" && /^[0-9A-Za-z.+-]+$/.test(v) ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Synchronous; never throws. Must finish before Node-RED reads flows_cred.json. */
 export function bootAgent(o: BootOpts): void {
   const out = (m: string) => o.print(PREFIX + m);
@@ -82,6 +92,8 @@ export function bootAgent(o: BootOpts): void {
       meta.writeJson(KEY_FILE, key);
     }
     outKeep(`pubkey ${key.publicKey}`);
+    const ver = pluginVersion();
+    if (ver) outKeep(`version ${ver}`);
 
     const credPath = credFilePath(o.userDir, o.flowFile, o.credentialsFile);
     let existing: unknown;

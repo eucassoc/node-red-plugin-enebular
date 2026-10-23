@@ -289,6 +289,15 @@ describe("bootAgent repeats its own lines (enebular drops log lines around a res
     expect(count(/cred-ack F1 7$/)).toBe(4);
     expect(count(/pubkey /)).toBe(4);
   });
+  it("prints the plugin version next to the pubkey, and repeats it too", () => {
+    vi.useFakeTimers();
+    const pkg = JSON.parse(readFileSync(join(__dirname, "../../package.json"), "utf8")).version;
+    boot();
+    expect(lines).toContain(P + `version ${pkg}`);
+    lines = [];
+    vi.advanceTimersByTime(30_000);
+    expect(lines).toContain(P + `version ${pkg}`);
+  });
   it("no ack was produced this boot: only the pubkey is repeated, never an ack (also not an old one)", () => {
     vi.useFakeTimers();
     writeFlows(["n1"]);

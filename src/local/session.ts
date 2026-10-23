@@ -13,6 +13,16 @@ export class Session {
     private readonly baseUrl: string = BASE_URL,
   ) {}
 
+  private readonly resetListeners = new Set<() => void>();
+  /** Called after a logout or a project switch: background work for the old session must stop at once. */
+  onReset(fn: () => void): () => void {
+    this.resetListeners.add(fn);
+    return () => this.resetListeners.delete(fn);
+  }
+  private reset(): void {
+    for (const fn of [...this.resetListeners]) { try { fn(); } catch { /* ignore */ } }
+  }
+
   config(): AppConfig {
     return this.store.readJson<AppConfig>(FILE) ?? {};
   }
@@ -35,6 +45,7 @@ export class Session {
     const { email: _e, password: _p, projectId: _pid, openFlowId: _f, openFlowTitle: _t, ...rest } = this.config();
     this.save(rest);
     this.cached = undefined;
+    this.reset();
   }
 
   client(): EnebularClient {
@@ -50,6 +61,7 @@ export class Session {
     if (cur.projectId === pid) return;
     const { openFlowId: _f, openFlowTitle: _t, ...rest } = cur;
     this.save({ ...rest, projectId: pid });
+    this.reset();
   }
   setOpenFlow(fid: string, title: string): void {
     this.save({ ...this.config(), openFlowId: fid, openFlowTitle: title });

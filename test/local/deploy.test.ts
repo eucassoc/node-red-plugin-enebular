@@ -302,6 +302,71 @@ describe("DeployService", () => {
     expect(t2.svc.job(j2id)).toMatchObject({ state: "incomplete", recheckPending: false });
     expect(t2.svc.job(j2id)!.perAgent.A.cred).toBe("timeout");
   });
+  it("a late ack that lands while another environment's handoff is still running does not leave the job incomplete", async () => {
+    const t = setup(() => deps(dep("deployed")));
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    (t.svc as any).handoff.send = async (_f: string, a: string, h: any) => {
+      if (a === "A") { h.onScheduled(); h.onLate(); return "timeout"; } // late ack lands before send() even returns
+      await new Promise((r) => setTimeout(r, 20)); // B is still sending afterwards
+      return "acked";
+    };
+    const job = await settle(t.svc, t.svc.start("F1", "V1", ["A", "B"]));
+    expect(job.perAgent.A.cred).toBe("acked-late");
+    expect(job.perAgent.B.cred).toBe("acked");
+    expect(job.state).toBe("done");
+    expect(job.recheckPending).toBe(false);
+  });
+  it("superseded is shown as such and counts like a timeout (incomplete); a recheck error does not matter", async () => {
+    const t = setup(() => deps(dep("deployed")));
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    let sup!: () => void;
+    (t.svc as any).handoff.send = async (_f: string, _a: string, h: any) => { h.onScheduled(); sup = () => h.onSuperseded(); return "timeout"; };
+    const id = t.svc.start("F1", "V1", ["A"]);
+    await settle(t.svc, id);
+    sup();
+    expect(t.svc.job(id)).toMatchObject({ state: "incomplete", recheckPending: false });
+    expect(t.svc.job(id)!.perAgent.A.cred).toBe("superseded");
+  });
+  it("a failed job (error set) is not changed by a late recheck outcome", async () => {
+    const t = setup(() => deps(dep("deployed")));
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    let late!: () => void;
+    (t.svc as any).handoff.send = async (_f: string, _a: string, h: any) => { h.onScheduled(); late = () => h.onLate(); return "timeout"; };
+    const id = t.svc.start("F1", "V1", ["A"]);
+    await settle(t.svc, id);
+    t.svc.job(id)!.error = "boom";
+    late();
+    expect(t.svc.job(id)!.state).toBe("incomplete"); // untouched: job.error is set
+  });
+  it("ended jobs without pending rechecks are evicted after 30 minutes (on access and by the sweep); pending ones stay", async () => {
+    const { JOB_RETENTION_MS } = await import("../../src/local/deploy");
+    const t = setup(() => deps(dep("deployed")));
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const svc2 = new DeployService(t.session, new SerialQueue(), (t.svc as any).handoff, { now: () => t.clock.t, sleep: async () => {}, pollMs: 1, timeoutMs: 10_000, sweepMs: 5 });
+    t.vault.setShared("F1", {});
+    const done = svc2.start("F1", "V1", ["A"]);
+    expect((await settle(svc2, done)).state).toBe("done");
+    let late!: () => void;
+    (svc2 as any).handoff.send = async (_f: string, _a: string, h: any) => { h.onScheduled(); late = () => h.onLate(); return "timeout"; };
+    t.vault.setShared("F1", { n1: { password: "x" } });
+    const pend = svc2.start("F1", "V1", ["A"]);
+    expect((await settle(svc2, pend)).recheckPending).toBe(true);
+    t.clock.t += JOB_RETENTION_MS - 1000;
+    expect(svc2.job(done)).toBeDefined();
+    t.clock.t += 2000; // past 30 min
+    await new Promise((r) => setTimeout(r, 30)); // the unref'd sweep runs by itself
+    expect((svc2 as any).jobs.has(done)).toBe(false);
+    expect(svc2.job(done)).toBeUndefined();
+    expect(svc2.job(pend)).toBeDefined(); // a pending recheck keeps it
+    late();
+    expect(svc2.job(pend)).toMatchObject({ state: "done", recheckPending: false });
+    t.clock.t += JOB_RETENTION_MS + 1000;
+    expect(svc2.job(pend)).toBeUndefined();
+  });
   it("a handoff error from enebular shows only method, path and status in the job", async () => {
     const t = setup(() => deps(dep("deployed")));
     await t.session.login("a@b.c", "pw");

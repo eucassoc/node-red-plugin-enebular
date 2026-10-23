@@ -53,7 +53,12 @@ export function isDeployFailed(res: unknown, versionId: string, sinceMs = 0): bo
 // enebular's clock and ours differ a little; accept deploy records slightly older than our request.
 const CLOCK_SLACK_MS = 60_000;
 
+/** How long a finished job (without pending rechecks) stays available for the UI. */
+export const JOB_RETENTION_MS = 30 * 60_000;
+
 export type DeployOpts = {
+  /** Period of the background sweep that evicts old jobs (default 5 min; the timer is unref'd). */
+  sweepMs?: number;
   pollMs?: number;
   timeoutMs?: number;
   now?: () => number;
@@ -77,26 +82,45 @@ export class DeployService {
     this.timeoutMs = opts.timeoutMs ?? 600_000;
     this.now = opts.now ?? Date.now;
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    const sweep = setInterval(() => this.evict(), opts.sweepMs ?? 5 * 60_000) as unknown as { unref?: () => void };
+    sweep.unref?.();
   }
 
   private readonly pendingRechecks = new WeakMap<Job, number>();
+  private readonly endedAt = new WeakMap<Job, number>();
+  /** The state implied by the per-environment states. "superseded" and "timeout" both mean not confirmed. */
+  private computeState(job: Job): Job["state"] {
+    const ok = (c: string) => c === "acked" || c === "acked-late" || c === "none";
+    const per = Object.values(job.perAgent);
+    const bad = per.some((p) => p.deploy !== "done" || p.cred === "skipped" || p.cred.startsWith("error"));
+    return bad ? "failed" : per.every((p) => ok(p.cred)) ? "done" : "incomplete";
+  }
+  private finished(job: Job): boolean {
+    return job.state === "done" || job.state === "incomplete" || job.state === "failed";
+  }
+  /** Once a job is over and nothing is being rechecked, it starts its retention period. */
+  private markEnded(job: Job): void {
+    if (this.finished(job) && !job.recheckPending && !this.endedAt.has(job)) this.endedAt.set(job, this.now());
+  }
   private recheckEnded(job: Job): void {
     const n = Math.max(0, (this.pendingRechecks.get(job) ?? 1) - 1);
     this.pendingRechecks.set(job, n);
     if (n === 0) job.recheckPending = false;
-    this.settleState(job);
+    if (job.error || !this.finished(job)) { return; } // not past the first pass yet: the loop's end derives the state
+    job.state = this.computeState(job);
+    this.markEnded(job);
   }
-  /** After a late ack: the job becomes "done" when every environment is acked, acked-late or none (only once the first pass is over). */
-  private settleState(job: Job): void {
-    if (job.state === "preparing" || job.state === "deploying" || job.state === "handoff") return;
-    const ok = (c: string) => c === "acked" || c === "acked-late" || c === "none";
-    const per = Object.values(job.perAgent);
-    const bad = per.some((p) => p.deploy !== "done" || c0(p.cred));
-    job.state = bad ? "failed" : per.every((p) => ok(p.cred)) ? "done" : "incomplete";
-    function c0(c: string) { return c === "skipped" || c.startsWith("error"); }
+  /** Drops finished jobs without pending rechecks that ended more than JOB_RETENTION_MS ago. */
+  private evict(): void {
+    const t = this.now();
+    for (const [id, job] of this.jobs) {
+      const at = this.endedAt.get(job);
+      if (at !== undefined && !job.recheckPending && t - at > JOB_RETENTION_MS) this.jobs.delete(id);
+    }
   }
 
   job(jobId: string): Job | undefined {
+    this.evict();
     return this.jobs.get(jobId);
   }
 
@@ -116,6 +140,7 @@ export class DeployService {
       state,
       perAgent: Object.fromEntries(agentIds.map((a) => [a, { deploy: "pending", cred: "pending" }])),
     };
+    this.evict();
     this.jobs.set(jobId, job);
     this.q.run(() => this.run(job, fid, prepare, agentIds)).catch(() => { job.state = "failed"; });
     return jobId;
@@ -148,30 +173,34 @@ export class DeployService {
         await this.sleep(this.pollMs);
       }
       job.state = "handoff";
-      let bad = false;
-      let incomplete = false;
       for (const a of agentIds) {
         const st = job.perAgent[a];
-        if (st.deploy !== "done") { st.cred = "skipped"; bad = true; continue; }
+        if (st.deploy !== "done") { st.cred = "skipped"; continue; }
         try {
           // Nothing to hand over (and nothing handed over before that must be cleared): no env change, no restart, no wait.
           // After a non-empty handoff, an empty bundle is sent once to clear the device.
           if (!this.handoff.hasCreds(fid, a) && !this.handoff.wasHandedOff(fid, a)) { st.cred = "none"; continue; }
           st.cred = "sending";
-          st.cred = await this.handoff.send(fid, a, {
+          // A late outcome can arrive before send() has returned (instant sleeps in tests): keep it and apply it afterwards.
+          let late: "acked-late" | "superseded" | undefined;
+          let applied = false;
+          const outcome = (v: "acked-late" | "superseded" | undefined) => { late = v; if (applied && v) st.cred = v; this.recheckEnded(job); };
+          const res = await this.handoff.send(fid, a, {
             onScheduled: () => { this.pendingRechecks.set(job, (this.pendingRechecks.get(job) ?? 0) + 1); job.recheckPending = true; },
-            onLate: () => { st.cred = "acked-late"; this.recheckEnded(job); },
-            onGiveUp: () => this.recheckEnded(job),
+            onLate: () => outcome("acked-late"),
+            onGiveUp: () => outcome(undefined),
+            onSuperseded: () => outcome("superseded"),
           });
-          if (st.cred !== "acked") incomplete = true;
+          st.cred = late && res === "timeout" ? late : res;
+          applied = true;
         } catch (e) {
           st.cred = `error: ${describeError(e)}`;
-          bad = true;
         }
       }
-      job.state = bad ? "failed" : incomplete ? "incomplete" : "done";
-      if ((this.pendingRechecks.get(job) ?? 0) === 0) job.recheckPending = false;
-      else this.settleState(job); // a recheck may already have finished
+      // Always derived from the per-environment states (a late ack may already have landed while the loop was still running).
+      job.state = this.computeState(job);
+      job.recheckPending = (this.pendingRechecks.get(job) ?? 0) > 0;
+      this.markEnded(job);
     } catch (e) {
       job.error = describeError(e);
       for (const st of Object.values(job.perAgent)) {
@@ -179,6 +208,7 @@ export class DeployService {
         if (st.cred === "pending") st.cred = "skipped";
       }
       job.state = "failed";
+      this.markEnded(job);
     }
   }
 }

@@ -96,6 +96,34 @@ describe("logTimeMs", () => {
   });
 });
 
+describe("plugin version line", () => {
+  it("parsePluginLines takes the latest version line", () => {
+    expect(parsePluginLines([{ message: `${P}version 0.1.0`, timestamp: 1 }, { message: `${P}version 0.2.0`, timestamp: 2 }]).version).toBe("0.2.0");
+    expect(parsePluginLines([{ message: `${P}pubkey AAA`, timestamp: 1 }]).version).toBeUndefined();
+  });
+  it("AgentKeys records the version from the logs and updates it without touching the pinned key", async () => {
+    const w = world({ dir });
+    await ready(w);
+    const pub = w.kp.publicKey;
+    let version = "0.1.0";
+    const orig = w.f.fetchImpl;
+    const f2 = (async (u: any, i: any) => {
+      const url = String(u);
+      if (/logs\/filter\?/.test(url)) return new Response(JSON.stringify({ events: [{ message: `${P}pubkey ${pub}`, timestamp: 1 }, { message: `${P}version ${version}`, timestamp: 2 }] }), { status: 200, headers: { "content-type": "application/json" } });
+      return orig(u, i);
+    }) as typeof fetch;
+    const s2 = new Session(new LocalStore(dir, "sec"), f2);
+    const keys = new AgentKeys(new LocalStore(dir, false));
+    expect((await keys.refresh(s2, "A1"))?.version).toBe("0.1.0");
+    version = "0.2.0";
+    const r = await keys.refresh(s2, "A1");
+    expect(r?.version).toBe("0.2.0");
+    expect(r?.keyChanged).toBeUndefined();
+    expect(keys.get("A1")?.version).toBe("0.2.0");
+    expect(keys.get("A1")?.publicKey).toBe(pub);
+  });
+});
+
 describe("parsePluginLines", () => {
   it("accepts the agent's 'Output: ' prefix on asset-script lines", () => {
     const r = parsePluginLines([{ message: `Output: ${P}install-ok 1.2.3`, timestamp: 1 }]);
@@ -262,7 +290,7 @@ describe("Handoff", () => {
     const T0 = 1_000_000 + 75_000;
     const hooksFor = () => {
       const ev: string[] = [];
-      return { ev, hooks: { onScheduled: () => ev.push("scheduled"), onLate: () => ev.push("late"), onGiveUp: () => ev.push("giveup") } };
+      return { ev, hooks: { onScheduled: () => ev.push("scheduled"), onLate: () => ev.push("late"), onGiveUp: () => ev.push("giveup"), onSuperseded: () => ev.push("superseded") } };
     };
     it("timeout keeps the result and removes the env as before; an ack appearing by the +5 min read is reported late and recorded", async () => {
       const w = world({ dir, ackMode: "late", lateAt: T0 + 4 * 60_000 }); // after +2 min, before +5 min
@@ -289,6 +317,48 @@ describe("Handoff", () => {
       await w.handoff.idle();
       expect(ev).toEqual(["scheduled", "giveup"]);
       expect(w.handoff.wasHandedOff("F1", "A1")).toBe(false);
+    });
+    it("a logout aborts the pending sleeps at once (the chain ends without the sleep ever finishing)", async () => {
+      const w = world({ dir, ackMode: "never" });
+      await ready(w);
+      w.vault.setShared("F1", { n1: { password: "x" } });
+      const h2 = new Handoff(w.session, w.vault, w.keys, { ...w.hopts, sleep: async (ms: number) => { w.clock.t += ms; if (ms >= 120_000) await new Promise<void>(() => {}); } }); // the recheck sleeps never wake by themselves
+      const { ev, hooks } = hooksFor();
+      expect(await h2.send("F1", "A1", hooks)).toBe("timeout");
+      w.session.logout();
+      await h2.idle();
+      expect(ev).toEqual(["scheduled", "giveup"]);
+    });
+    it("a stale late ack cannot corrupt handed-off: clear times out, a newer non-empty send is acked, the old chain is superseded", async () => {
+      const o: any = { dir, ackMode: "match" };
+      const w = world(o);
+      await ready(w);
+      // 1. a non-empty handoff is acked: the device holds secrets
+      w.vault.setShared("F1", { n1: { password: "x" } });
+      expect(await w.handoff.send("F1", "A1")).toBe("acked");
+      expect(w.handoff.wasHandedOff("F1", "A1")).toBe(true);
+      // 2. the user clears the credentials; the clearing (empty bundle) times out and a recheck chain starts
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      const h2 = new Handoff(w.session, w.vault, w.keys, { ...w.hopts, plain: undefined, sleep: async (ms: number) => { w.clock.t += ms; if (ms >= 120_000) await gate; } });
+      // (h2 shares the world's session/vault; its own memo stands in for the same pair record)
+      w.vault.setShared("F1", { n1: { password: "x" } });
+      expect(await h2.send("F1", "A1")).toBe("acked");
+      w.vault.setShared("F1", {});
+      o.ackMode = "never";
+      const clear = hooksFor();
+      expect(await h2.send("F1", "A1", clear.hooks)).toBe("timeout");
+      // 3. a newer non-empty send for the same pair is acked
+      w.vault.setShared("F1", { n1: { password: "y" } });
+      o.ackMode = "match";
+      const again = hooksFor();
+      expect(await h2.send("F1", "A1", again.hooks)).toBe("acked");
+      expect(h2.wasHandedOff("F1", "A1")).toBe(true);
+      // 4. the late ack for the clear would have arrived now: the old chain is superseded and touches nothing
+      release();
+      await h2.idle();
+      expect(clear.ev).toEqual(["scheduled", "superseded"]);
+      expect(h2.wasHandedOff("F1", "A1")).toBe(true); // the device holds secrets again; the record says so
     });
     it("a logout stops the rechecks (no log reads after it)", async () => {
       const w = world({ dir, ackMode: "late", lateAt: T0 + 4 * 60_000 });

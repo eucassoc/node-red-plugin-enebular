@@ -51,6 +51,8 @@ export function logsSince<T extends { timestamp: unknown }>(logs: T[], sinceMs: 
 
 export type PluginLines = {
   pubkey?: string;
+  /** The plugin version the agent printed at boot (`[enebular-plugin] version <x>`). */
+  version?: string;
   acks: { flowId: string; sentAt: number }[];
   install?: { ok: boolean; detail: string };
 };
@@ -70,6 +72,7 @@ export function parsePluginLines(logs: { message: string; timestamp: number }[])
       const kind = sp < 0 ? rest : rest.slice(0, sp);
       const arg = sp < 0 ? "" : rest.slice(sp + 1).trim();
       if (kind === "pubkey" && arg) out.pubkey = arg;
+      else if (kind === "version" && arg) out.version = arg;
       else if (kind === "cred-ack") {
         const [flowId, at] = arg.split(/\s+/);
         const sentAt = Number(at);
@@ -81,7 +84,7 @@ export function parsePluginLines(logs: { message: string; timestamp: number }[])
   return out;
 }
 
-export type AgentKey = { publicKey: string; fingerprint: string; firstSeen: string };
+export type AgentKey = { publicKey: string; fingerprint: string; firstSeen: string; version?: string };
 /** keyChanged: the agent now reports another key than the pinned one (newPublicKey / newFingerprint). */
 export type AgentKeyResult = AgentKey & { keyChanged?: boolean; newPublicKey?: string; newFingerprint?: string };
 
@@ -131,10 +134,17 @@ export class AgentKeys {
     const known = this.get(agentId);
     const logs = await getAgentLogs(s.client(), pid, agentId, { startTime: Date.now() - lookbackMs });
     if (logs.truncated) this.warn(`agent ${agentId}: log window truncated at ${LOG_MAX_PAGES} pages; using the newest stream for the key`);
-    const seen = parsePluginLines(logs.events).pubkey;
+    const parsed = parsePluginLines(logs.events);
+    const seen = parsed.pubkey;
     if (!seen || !validX25519(seen)) return known;
+    // The plugin version only informs the "update plugin" display; it never changes trust.
+    if (known && parsed.version && known.version !== parsed.version && seen === known.publicKey) {
+      const upd = { ...known, version: parsed.version };
+      this.store.writeJson(FILE, { ...this.all(), [agentId]: upd });
+      return upd;
+    }
     if (known) return seen === known.publicKey ? known : { ...known, keyChanged: true, newPublicKey: seen, newFingerprint: fingerprint(seen) };
-    const rec: AgentKey = { publicKey: seen, fingerprint: fingerprint(seen), firstSeen: new Date().toISOString() };
+    const rec: AgentKey = { publicKey: seen, fingerprint: fingerprint(seen), firstSeen: new Date().toISOString(), ...(parsed.version ? { version: parsed.version } : {}) };
     this.store.writeJson(FILE, { ...this.all(), [agentId]: rec });
     return rec;
   }
@@ -153,7 +163,10 @@ export type LateHooks = {
   onLate(): void;
   /** The chain ended without finding it (also when stopped by a logout). */
   onGiveUp(): void;
+  /** A newer send for the same flow/agent replaced this one: its late ack must not count. */
+  onSuperseded(): void;
 };
+type Chain = { reason: "reset" | "superseded" | undefined; wait: Promise<void>; abort: (why: "reset" | "superseded") => void };
 /** Per-agent credential state of a deploy job: pending (not started), sending, none (nothing to send), or a HandoffResult. */
 export type HandoffOpts = {
   warn?: Warn;
@@ -187,6 +200,7 @@ export class Handoff {
     this.warn = opts.warn ?? (() => {});
     this.pending = opts.pending;
     this.plain = opts.plain;
+    this.s.onReset(() => this.abortAll());
     this.timeoutMs = opts.timeoutMs ?? 300_000;
     this.pollMs = opts.pollMs ?? 15_000;
     this.now = opts.now ?? Date.now;
@@ -228,22 +242,35 @@ export class Handoff {
   }
 
   private readonly background = new Set<Promise<void>>();
+  /** The newest send per flow/agent pair (its sentAt) and the late-ack chain that belongs to an older one. */
+  private readonly latest = new Map<string, number>();
+  private readonly chains = new Map<string, Chain>();
   /** Resolves when every running late-ack recheck has ended (for tests and shutdown). */
   async idle(): Promise<void> {
     while (this.background.size) await Promise.all([...this.background]);
   }
+  /** Stops every late-ack chain at once (logout, project switch). */
+  private abortAll(): void {
+    for (const c of [...this.chains.values()]) c.abort("reset");
+  }
 
-  private async lateRecheck(pid: string, flowId: string, agentId: string, sentAt: number, nonEmpty: boolean, hooks: LateHooks): Promise<void> {
+  private async lateRecheck(pid: string, key: string, flowId: string, agentId: string, sentAt: number, nonEmpty: boolean, hooks: LateHooks, chain: Chain): Promise<void> {
+    const end = () => (chain.reason === "superseded" ? hooks.onSuperseded() : hooks.onGiveUp());
     let waited = 0;
     try {
       for (const at of LATE_RECHECK_MS) {
-        await this.sleep(at - waited);
+        await Promise.race([this.sleep(at - waited), chain.wait]); // an abort wakes the sleep at once
         waited = at;
+        if (chain.reason) return end();
         const cfg = this.s.config();
-        if (!cfg.email || !cfg.password || cfg.projectId !== pid) return hooks.onGiveUp(); // logged out / another project: stop
+        if (!cfg.email || !cfg.password || cfg.projectId !== pid) return hooks.onGiveUp(); // logged out / another project
         try {
           const logs = await getAgentLogs(this.s.client(), pid, agentId, { startTime: sentAt - LOG_SKEW_MS, endTime: this.now() });
+          if (logs.truncated) this.warn(`agent ${agentId}: log window truncated at ${LOG_MAX_PAGES} pages while rechecking for a late cred-ack`);
+          if (chain.reason) return end();
           if (parsePluginLines(logs.events).acks.some((a) => a.flowId === flowId && a.sentAt === sentAt)) {
+            // A newer send for the same pair owns the record: a stale ack must not change what is recorded.
+            if (this.latest.get(key) !== sentAt) return hooks.onSuperseded();
             this.markHandedOff(flowId, agentId, nonEmpty);
             return hooks.onLate();
           }
@@ -254,6 +281,8 @@ export class Handoff {
       hooks.onGiveUp();
     } catch {
       hooks.onGiveUp();
+    } finally {
+      if (this.chains.get(key) === chain) this.chains.delete(key);
     }
   }
 
@@ -269,6 +298,9 @@ export class Handoff {
     const agent = await getAgent(c, pid, agentId);
 
     const sentAt = this.now();
+    const pairKey = `${flowId}|${agentId}`;
+    this.latest.set(pairKey, sentAt); // this send is now the one that owns the handed-off record of the pair
+    this.chains.get(pairKey)?.abort("superseded"); // an older send's late-ack chain must not touch it any more
     const nonEmpty = this.hasCreds(flowId, agentId);
     const plain = Buffer.from(JSON.stringify({ flowId, sentAt, creds: this.vault.resolveFor(flowId, agentId) }), "utf8");
     // AAD is the agent's key fingerprint (the agent opens with its own fingerprint).
@@ -299,7 +331,10 @@ export class Handoff {
     }
     if (r === "timeout" && hooks) {
       hooks.onScheduled();
-      const p = this.lateRecheck(pid, flowId, agentId, sentAt, nonEmpty, hooks).finally(() => this.background.delete(p));
+      let wake!: () => void;
+      const chain: Chain = { reason: undefined, wait: new Promise<void>((r) => { wake = r; }), abort: (why) => { if (!chain.reason) { chain.reason = why; wake(); } } };
+      this.chains.set(pairKey, chain);
+      const p = this.lateRecheck(pid, pairKey, flowId, agentId, sentAt, nonEmpty, hooks, chain).finally(() => this.background.delete(p));
       this.background.add(p);
     }
     return r;

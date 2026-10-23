@@ -383,6 +383,7 @@ export function registerRoutes(RED: RED): void {
       return {
         ...a,
         hasPlugin: !!k,
+        ...(k?.version ? { pluginVersion: k.version } : {}),
         overrides: ov.includes(a.id),
         ...(k ? { fingerprint: k.fingerprint } : {}),
         keyChanged: changed,

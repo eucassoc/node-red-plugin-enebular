@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { createFileVersion, deleteAsset, deployFile, getAgent, getAgentDeploys, getAgentLogs, LOG_MAX_PAGES, putAgentEnv, uploadFileAsset } from "../enebular/api";
 import { describeError } from "../enebular/client";
@@ -25,13 +26,40 @@ const DELETE_ATTEMPTS = 3;
 const DELETE_RETRY_MS = 1000;
 const MARKER = "__PAYLOAD__";
 
+export type NpmCommand = { file: string; args: string[]; shell: boolean };
+export type NpmLookup = { execPath?: string; platform?: NodeJS.Platform; pathEnv?: string; exists?: (p: string) => boolean };
+
+/**
+ * Finds npm for `npm pack`: next to the running node first (Node-RED may run under a service manager whose PATH has
+ * no npm), then on PATH. On Windows, npm-cli.js next to node is run with node itself (spawning npm.cmd needs a shell).
+ */
+export function resolveNpm(o: NpmLookup = {}): NpmCommand {
+  const execPath = o.execPath ?? process.execPath;
+  const win = (o.platform ?? process.platform) === "win32";
+  const exists = o.exists ?? existsSync;
+  const dir = dirname(execPath);
+  if (win) {
+    const cli = join(dir, "node_modules", "npm", "bin", "npm-cli.js");
+    if (exists(cli)) return { file: execPath, args: [cli], shell: false };
+    if (exists(join(dir, "npm.cmd"))) return { file: join(dir, "npm.cmd"), args: [], shell: true };
+  } else if (exists(join(dir, "npm"))) return { file: join(dir, "npm"), args: [], shell: false };
+  const name = win ? "npm.cmd" : "npm";
+  for (const p of (o.pathEnv ?? process.env.PATH ?? "").split(win ? ";" : delimiter)) {
+    if (p && exists(join(p, name))) return { file: join(p, name), args: [], shell: win };
+  }
+  throw new Error(`npm not found (looked next to ${execPath} and on PATH); npm is needed to build the installer`);
+}
+
 /** Packs this package with `npm pack` and appends the base64 tarball after the `__PAYLOAD__` line of installer/install.sh. */
 export async function buildInstaller(pkgDir: string): Promise<Buffer> {
   const script = await readFile(join(pkgDir, "installer", "install.sh"));
   const tmp = await mkdtemp(join(tmpdir(), "enebular-pack-"));
   try {
     // --ignore-scripts: prepack (tsc) cannot run in an npm-installed copy (no typescript, no src/); dist/ is already built.
-    const { stdout } = await run("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", tmp], { cwd: pkgDir, maxBuffer: 16 * 1024 * 1024 });
+    const npm = resolveNpm();
+    // With a shell (npm.cmd on Windows) each argument is quoted; tmp may contain spaces.
+    const args = [...npm.args, "pack", "--ignore-scripts", "--json", "--pack-destination", tmp].map((a) => (npm.shell ? `"${a}"` : a));
+    const { stdout } = await run(npm.shell ? `"${npm.file}"` : npm.file, args, { cwd: pkgDir, maxBuffer: 16 * 1024 * 1024, shell: npm.shell });
     const filename = (JSON.parse(stdout) as { filename: string }[])[0]?.filename;
     if (!filename) throw new Error("npm pack produced no file");
     const tgz = await readFile(join(tmp, filename));

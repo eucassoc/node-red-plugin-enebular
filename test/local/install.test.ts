@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fakeFetch, Call } from "../helpers/fakeFetch";
@@ -8,7 +8,7 @@ import { LocalStore } from "../../src/store/files";
 import { Session } from "../../src/local/session";
 import { SerialQueue } from "../../src/ops/queue";
 import { logsSince } from "../../src/local/handoff";
-import { InstallService, buildInstaller } from "../../src/local/install";
+import { InstallService, buildInstaller, resolveNpm } from "../../src/local/install";
 
 const P = "[enebular-plugin] ";
 let dir: string;
@@ -264,5 +264,28 @@ describe("buildInstaller", () => {
     // $0 is the script path when passed after -c's command string
     const r = spawnSync("bash", ["-c", `sed -n '/^__PAYLOAD__$/,$p' "$0" | tail -n +2 | (base64 -d 2>/dev/null || base64 -D) > out.tgz && tar -xzOf out.tgz package/package.json`, file], { cwd: dir, encoding: "utf8" });
     expect(JSON.parse(r.stdout).version).toBe("9.9.9");
+  });
+});
+
+describe("resolveNpm", () => {
+  const has = (...paths: string[]) => (p: string) => paths.includes(p);
+  it("prefers npm next to the running node, then PATH", () => {
+    expect(resolveNpm({ execPath: "/opt/node/bin/node", platform: "linux", pathEnv: "/usr/bin", exists: has("/opt/node/bin/npm", "/usr/bin/npm") }))
+      .toEqual({ file: "/opt/node/bin/npm", args: [], shell: false });
+    expect(resolveNpm({ execPath: "/opt/node/bin/node", platform: "linux", pathEnv: "/nope:/usr/bin", exists: has("/usr/bin/npm") }))
+      .toEqual({ file: "/usr/bin/npm", args: [], shell: false });
+  });
+  it("on Windows runs npm-cli.js with node, else npm.cmd through a shell", () => {
+    const node = join("C:\\node", "node.exe");
+    const cli = join("C:\\node", "node_modules", "npm", "bin", "npm-cli.js");
+    expect(resolveNpm({ execPath: node, platform: "win32", pathEnv: "", exists: has(cli) })).toEqual({ file: node, args: [cli], shell: false });
+    const cmd = join("C:\\node", "npm.cmd");
+    expect(resolveNpm({ execPath: node, platform: "win32", pathEnv: "", exists: has(cmd) })).toEqual({ file: cmd, args: [], shell: true });
+  });
+  it("throws a clear error when npm is nowhere", () => {
+    expect(() => resolveNpm({ execPath: "/x/node", platform: "linux", pathEnv: "/a:/b", exists: () => false })).toThrow(/npm not found \(looked next to \/x\/node and on PATH\)/);
+  });
+  it("finds a real npm for this test run", () => {
+    expect(existsSync(resolveNpm().file)).toBe(true);
   });
 });

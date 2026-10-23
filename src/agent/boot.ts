@@ -11,6 +11,8 @@ const PREFIX = "[enebular-plugin] ";
 const ENV_CRED = "NRPE_PLUGIN_CRED";
 const KEY_FILE = "agent-key.json";
 const STATE_FILE = "agent-state.json";
+/** node id -> the flow whose bundle last set or removed it. Flows may share node ids (duplicated flows); only the owner's vault entry is overlaid. */
+const OWNERS_FILE = "agent-owners.json";
 const ID = /^[A-Za-z0-9_-]+$/;
 const UNSAFE = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -114,10 +116,14 @@ export function bootAgent(o: BootOpts): void {
     const received = incoming ? receive(incoming, key.privateKey, key.publicKey, meta, vault, fail) : undefined;
     // The ack is printed (and the replay state recorded) only after flows_cred.json was brought up to date, so that
     // the local side never drops its record of what this device holds while the device still has the old values.
+    const removals = new Set<string>(); // ids this bundle removed (filled once the flow file is known)
     const finish = () => {
       if (!received) return;
       const state = meta.readJson<Record<string, number>>(STATE_FILE) ?? {};
       meta.writeJson(STATE_FILE, { ...state, [received.flowId]: received.sentAt });
+      const owners = meta.readJson<Record<string, string>>(OWNERS_FILE) ?? {};
+      for (const n of [...received.keep, ...removals]) if (!UNSAFE.has(n)) owners[n] = received.flowId;
+      meta.writeJson(OWNERS_FILE, owners);
       outKeep(`cred-ack ${received.flowId} ${received.sentAt}`);
     };
 
@@ -129,10 +135,11 @@ export function bootAgent(o: BootOpts): void {
     const ids = new Set<string>(Array.isArray(flows) ? flows.filter((n) => isObj(n) && typeof n.id === "string").map((n) => n.id) : []);
     // A received bundle is authoritative for its flow: nodes that were in the previous set for that flow, or that are in
     // the flow file, but are missing from the new set lose their credentials on the device (an empty bundle clears them all).
-    const removals = new Set<string>();
     if (received) {
       for (const n of [...received.prev, ...ids]) if (!received.keep.has(n)) removals.add(n);
     }
+    const owners = meta.readJson<Record<string, string>>(OWNERS_FILE) ?? {};
+    if (received) for (const n of [...received.keep, ...removals]) if (!UNSAFE.has(n)) owners[n] = received.flowId; // this bundle takes the ids over
     const fromVault: Creds = {};
     for (const f of store.list("credentials")) {
       if (!f.endsWith(".json")) continue;
@@ -159,6 +166,8 @@ export function bootAgent(o: BootOpts): void {
         if (UNSAFE.has(n) || !ids.has(n) || !isObj(v)) continue;
         // Another flow's vault entry must not bring back a node this bundle's flow just removed or replaced.
         if (received && flowId !== received.flowId && (removals.has(n) || received.keep.has(n))) continue;
+        // A node id owned by another flow (its bundle set or removed it) is not brought back from this flow's vault entry.
+        if (Object.prototype.hasOwnProperty.call(owners, n) && owners[n] !== flowId) continue;
         fromVault[n] = { ...(fromVault[n] ?? {}), ...v };
       }
     }

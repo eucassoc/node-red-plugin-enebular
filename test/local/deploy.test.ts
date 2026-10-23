@@ -367,6 +367,29 @@ describe("DeployService", () => {
     t.clock.t += JOB_RETENTION_MS + 1000;
     expect(svc2.job(pend)).toBeUndefined();
   });
+  it("jobs that end with an error or by a rejected queue run are evicted too (recheck ending, queue failure)", async () => {
+    const { JOB_RETENTION_MS } = await import("../../src/local/deploy");
+    const t = setup(() => deps(dep("deployed")));
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const svc2 = new DeployService(t.session, new SerialQueue(), (t.svc as any).handoff, { now: () => t.clock.t, sleep: async () => {}, pollMs: 1, timeoutMs: 10_000, sweepMs: 100_000 });
+    // a recheck outcome on a job that carries job.error
+    let late!: () => void;
+    (svc2 as any).handoff.send = async (_f: string, _a: string, h: any) => { h.onScheduled(); late = () => h.onLate(); return "timeout"; };
+    const id = svc2.start("F1", "V1", ["A"]);
+    await settle(svc2, id);
+    svc2.job(id)!.error = "boom";
+    late();
+    t.clock.t += JOB_RETENTION_MS + 1000;
+    expect(svc2.job(id)).toBeUndefined();
+    // the queue run itself rejects
+    const rejecting = new DeployService(t.session, { run: () => Promise.reject(new Error("queue down")) } as any, (t.svc as any).handoff, { now: () => t.clock.t, sweepMs: 100_000 });
+    const rid = rejecting.start("F1", "V1", ["A"]);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(rejecting.job(rid)!.state).toBe("failed");
+    t.clock.t += JOB_RETENTION_MS + 1000;
+    expect(rejecting.job(rid)).toBeUndefined();
+  });
   it("a handoff error from enebular shows only method, path and status in the job", async () => {
     const t = setup(() => deps(dep("deployed")));
     await t.session.login("a@b.c", "pw");

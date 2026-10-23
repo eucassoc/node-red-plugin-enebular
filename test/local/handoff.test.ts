@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -100,6 +100,29 @@ describe("plugin version line", () => {
   it("parsePluginLines takes the latest version line", () => {
     expect(parsePluginLines([{ message: `${P}version 0.1.0`, timestamp: 1 }, { message: `${P}version 0.2.0`, timestamp: 2 }]).version).toBe("0.2.0");
     expect(parsePluginLines([{ message: `${P}pubkey AAA`, timestamp: 1 }]).version).toBeUndefined();
+  });
+  it("a version text that is not a plain version is ignored", () => {
+    for (const bad of ["<script>x</script>", "1.0 beta", "a".repeat(65), "1.0\u0000", "../../x"]) {
+      expect(parsePluginLines([{ message: `${P}version ${bad}`, timestamp: 1 }]).version).toBeUndefined();
+    }
+    expect(parsePluginLines([{ message: `${P}version 1.2.3-rc.1+build5`, timestamp: 1 }]).version).toBe("1.2.3-rc.1+build5");
+  });
+  it("agents.json is written only when the version actually changes", async () => {
+    const w = world({ dir });
+    await ready(w);
+    const pub = w.kp.publicKey;
+    const orig = w.f.fetchImpl;
+    const f2 = (async (u: any, i: any) => /logs\/filter\?/.test(String(u))
+      ? new Response(JSON.stringify({ events: [{ message: `${P}pubkey ${pub}`, timestamp: 1 }, { message: `${P}version 0.3.0`, timestamp: 2 }] }), { status: 200, headers: { "content-type": "application/json" } })
+      : orig(u, i)) as typeof fetch;
+    const s2 = new Session(new LocalStore(dir, "sec"), f2);
+    const store = new LocalStore(dir, false);
+    const keys = new AgentKeys(store);
+    await keys.refresh(s2, "A1");
+    const spy = vi.spyOn(store, "writeJson");
+    await keys.refresh(s2, "A1");
+    await keys.refresh(s2, "A1");
+    expect(spy).not.toHaveBeenCalled();
   });
   it("AgentKeys records the version from the logs and updates it without touching the pinned key", async () => {
     const w = world({ dir });
@@ -300,7 +323,7 @@ describe("Handoff", () => {
       expect(await w.handoff.send("F1", "A1", hooks)).toBe("timeout");
       expect(w.state.puts[1]).not.toHaveProperty("NRPE_PLUGIN_CRED");
       expect(ev).toEqual(["scheduled"]);
-      expect(w.handoff.wasHandedOff("F1", "A1")).toBe(false);
+      expect(w.handoff.wasHandedOff("F1", "A1")).toBe(true); // a timed-out non-empty send is recorded at once (the ack may only be lost)
       await w.handoff.idle();
       expect(ev).toEqual(["scheduled", "late"]);
       expect(w.handoff.wasHandedOff("F1", "A1")).toBe(true);
@@ -308,7 +331,7 @@ describe("Handoff", () => {
       const reads = w.f.calls.filter((c) => c.method === "GET" && /logs\/filter\?/.test(c.url));
       expect(reads.length).toBeGreaterThanOrEqual(3);
     });
-    it("no ack by +10 min: gives up (final timeout), nothing recorded", async () => {
+    it("no ack by +10 min: gives up (final timeout), the timed-out non-empty send stays recorded", async () => {
       const w = world({ dir, ackMode: "never" });
       await ready(w);
       w.vault.setShared("F1", { n1: { password: "x" } });
@@ -316,7 +339,7 @@ describe("Handoff", () => {
       expect(await w.handoff.send("F1", "A1", hooks)).toBe("timeout");
       await w.handoff.idle();
       expect(ev).toEqual(["scheduled", "giveup"]);
-      expect(w.handoff.wasHandedOff("F1", "A1")).toBe(false);
+      expect(w.handoff.wasHandedOff("F1", "A1")).toBe(true); // still recorded: the device may hold the secrets
     });
     it("a logout aborts the pending sleeps at once (the chain ends without the sleep ever finishing)", async () => {
       const w = world({ dir, ackMode: "never" });
@@ -328,6 +351,33 @@ describe("Handoff", () => {
       w.session.logout();
       await h2.idle();
       expect(ev).toEqual(["scheduled", "giveup"]);
+    });
+    it("a send whose PUT fails does not supersede the older chain or the latest record", async () => {
+      const o: any = { dir, ackMode: "never", failPut: [] as number[] };
+      const w = world(o);
+      await ready(w);
+      w.vault.setShared("F1", { n1: { password: "x" } });
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      const h2 = new Handoff(w.session, w.vault, w.keys, { ...w.hopts, sleep: async (ms: number) => { w.clock.t += ms; if (ms >= 120_000) await gate; } });
+      const first = hooksFor();
+      expect(await h2.send("F1", "A1", first.hooks)).toBe("timeout"); // PUT 1 (send) and 2 (removal)
+      o.failPut = [3]; // the next send's PUT fails
+      await expect(h2.send("F1", "A1")).rejects.toThrow();
+      release();
+      await h2.idle();
+      expect(first.ev).toEqual(["scheduled", "giveup"]); // never "superseded": the failed send replaced nothing
+    });
+    it("a timed-out NON-empty send counts as handed off, so a later empty deploy still sends a clearing bundle", async () => {
+      const w = world({ dir, ackMode: "never" });
+      await ready(w);
+      w.vault.setShared("F1", { n1: { password: "x" } });
+      expect(await w.handoff.send("F1", "A1")).toBe("timeout");
+      expect(w.handoff.wasHandedOff("F1", "A1")).toBe(true);
+      // an empty-bundle timeout does not change the record
+      w.vault.setShared("F1", {});
+      expect(await w.handoff.send("F1", "A1")).toBe("timeout");
+      expect(w.handoff.wasHandedOff("F1", "A1")).toBe(true);
     });
     it("a stale late ack cannot corrupt handed-off: clear times out, a newer non-empty send is acked, the old chain is superseded", async () => {
       const o: any = { dir, ackMode: "match" };

@@ -106,6 +106,7 @@ export class DeployService {
     const n = Math.max(0, (this.pendingRechecks.get(job) ?? 1) - 1);
     this.pendingRechecks.set(job, n);
     if (n === 0) job.recheckPending = false;
+    this.markEnded(job);
     if (job.error || !this.finished(job)) { return; } // not past the first pass yet: the loop's end derives the state
     job.state = this.computeState(job);
     this.markEnded(job);
@@ -142,7 +143,7 @@ export class DeployService {
     };
     this.evict();
     this.jobs.set(jobId, job);
-    this.q.run(() => this.run(job, fid, prepare, agentIds)).catch(() => { job.state = "failed"; });
+    this.q.run(() => this.run(job, fid, prepare, agentIds)).catch(() => { job.state = "failed"; this.markEnded(job); });
     return jobId;
   }
 

@@ -72,7 +72,7 @@ export function parsePluginLines(logs: { message: string; timestamp: number }[])
       const kind = sp < 0 ? rest : rest.slice(0, sp);
       const arg = sp < 0 ? "" : rest.slice(sp + 1).trim();
       if (kind === "pubkey" && arg) out.pubkey = arg;
-      else if (kind === "version" && arg) out.version = arg;
+      else if (kind === "version" && /^[0-9A-Za-z.+-]{1,64}$/.test(arg)) out.version = arg;
       else if (kind === "cred-ack") {
         const [flowId, at] = arg.split(/\s+/);
         const sentAt = Number(at);
@@ -299,8 +299,6 @@ export class Handoff {
 
     const sentAt = this.now();
     const pairKey = `${flowId}|${agentId}`;
-    this.latest.set(pairKey, sentAt); // this send is now the one that owns the handed-off record of the pair
-    this.chains.get(pairKey)?.abort("superseded"); // an older send's late-ack chain must not touch it any more
     const nonEmpty = this.hasCreds(flowId, agentId);
     const plain = Buffer.from(JSON.stringify({ flowId, sentAt, creds: this.vault.resolveFor(flowId, agentId) }), "utf8");
     // AAD is the agent's key fingerprint (the agent opens with its own fingerprint).
@@ -321,6 +319,9 @@ export class Handoff {
       }
       throw putErr;
     }
+    // Only a send whose PUT went through replaces the older one: a failed PUT leaves the older chain and record alone.
+    this.latest.set(pairKey, sentAt);
+    this.chains.get(pairKey)?.abort("superseded");
     let r: "acked" | "timeout";
     try {
       r = await this.waitForAck(pid, agentId, flowId, sentAt);
@@ -329,6 +330,8 @@ export class Handoff {
       await this.removeCred(pid, agentId); // throws if it cannot be removed: never report success then
       this.pending?.remove(rec);
     }
+    // The device may well hold the secrets although the ack was lost (lost log lines): a later empty deploy must clear them.
+    if (r === "timeout" && nonEmpty) this.markHandedOff(flowId, agentId, true);
     if (r === "timeout" && hooks) {
       hooks.onScheduled();
       let wake!: () => void;

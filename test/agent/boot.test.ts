@@ -110,6 +110,21 @@ describe("bootAgent", () => {
     expect(readCred()).toEqual({ n1: { user: "new" } }); // and F2's fields are not merged into F1's node
   });
 
+  it("duplicated flows sharing node ids: a plain reboot does not bring back another flow's values for ids a bundle removed or replaced", () => {
+    writeFlows(["n1", "n2"]);
+    boot();
+    const vault = () => new Vault(new LocalStore(dir, SECRET));
+    vault().setShared("F2", { n1: { user: "old2" }, n2: { user: "keep2" } });
+    // F1's bundle replaces n1 and omits n2 (removed)
+    boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { flowId: "F1", sentAt: 1, creds: { n1: { user: "one" } } }) });
+    expect(readCred()).toEqual({ n1: { user: "one" } });
+    boot(); // plain reboots, no bundle (the file is re-sealed with a fresh IV each time, so compare the content)
+    boot();
+    expect(readCred()).toEqual({ n1: { user: "one" } });
+    // and a bundle for the other flow takes the ids over
+    boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { flowId: "F2", sentAt: 2, creds: { n2: { user: "two" } } }) });
+    expect(readCred()).toEqual({ n2: { user: "two" } });
+  });
   it("a failed rewrite of flows_cred.json prints an error and does NOT ack (and does not record the replay state)", () => {
     writeFlows(["n1"]);
     writeFileSync(join(dir, "flows_cred.json"), JSON.stringify({ $: encryptNr(SECRET, { n1: { user: "old" } }) }));

@@ -1,0 +1,216 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fakeFetch, Call } from "../helpers/fakeFetch";
+import { LocalStore } from "../../src/store/files";
+import { Vault } from "../../src/store/vault";
+import { Session } from "../../src/local/session";
+import { generateKeyPair, fingerprint, open } from "../../src/crypto/sealed";
+import { parsePluginLines, AgentKeys, Handoff } from "../../src/local/handoff";
+
+const P = "[enebular-plugin] ";
+let dir: string;
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "enb-")); });
+
+export type World = ReturnType<typeof world>;
+export function world(opts: { env?: Record<string, string>; agentExtra?: Record<string, unknown>; ackMode?: "match" | "never" | "wrong-sentAt"; failPut?: number[]; failLogsWhileCred?: boolean; dir: string }) {
+  const kp = generateKeyPair();
+  const state = {
+    env: { ...(opts.env ?? {}) } as Record<string, string>,
+    pubkey: kp.publicKey as string | undefined,
+    putCount: 0,
+    puts: [] as Record<string, string>[],
+    opened: [] as any[],
+  };
+  const clock = { t: 1_000_000 };
+  const base = "/projects/P1/execution-environment/agent/";
+  const f = fakeFetch((c: Call) => {
+    if (c.url.endsWith("/auth/login")) return { status: 200, body: { token: "T" } };
+    const m = c.url.split(base)[1];
+    if (!m) return { status: 404, body: {} };
+    const [aid, rest] = m.split("/");
+    if (c.method === "GET" && rest === undefined) return { status: 200, body: { id: aid, envVariables: { ...state.env }, ...(opts.agentExtra ?? {}) } };
+    if (c.method === "PUT" && rest === "env-variables") {
+      state.putCount++;
+      if (opts.failPut?.includes(state.putCount)) return { status: 500, body: {} };
+      state.env = { ...(c.body as any).envVariables };
+      state.puts.push(state.env);
+      return { status: 200, body: {} };
+    }
+    if (c.method === "GET" && rest === "logs") {
+      if (opts.failLogsWhileCred && state.env.ENEBULAR_PLUGIN_CRED) return { status: 500, body: {} };
+      const events: { message: string; timestamp: number }[] = [];
+      if (state.pubkey) events.push({ message: `${P}pubkey ${state.pubkey}`, timestamp: 1 });
+      const sealed = state.env.ENEBULAR_PLUGIN_CRED;
+      if (sealed && sealed !== "stale" && opts.ackMode !== "never") {
+        const body = JSON.parse(open(kp.privateKey, sealed, fingerprint(kp.publicKey)).toString());
+        state.opened.push(body);
+        const at = opts.ackMode === "wrong-sentAt" ? body.sentAt + 1 : body.sentAt;
+        events.push({ message: `${P}cred-ack ${body.flowId} ${at}`, timestamp: 2 });
+      }
+      return { status: 200, body: { logEventsInfo: { events } } };
+    }
+    return { status: 404, body: {} };
+  });
+  const store = new LocalStore(opts.dir, "sec");
+  const session = new Session(store, f.fetchImpl);
+  const vault = new Vault(store);
+  const keys = new AgentKeys(store);
+  const sleeps: number[] = [];
+  const hopts = { timeoutMs: 60_000, pollMs: 15_000, now: () => clock.t, sleep: async (ms: number) => { sleeps.push(ms); clock.t += ms; } };
+  const handoff = new Handoff(session, vault, keys, hopts);
+  return { kp, state, clock, f, store, session, vault, keys, handoff, hopts, sleeps };
+}
+export async function ready(w: World) {
+  await w.session.login("a@b.c", "pw");
+  w.session.setProject("P1");
+}
+
+describe("parsePluginLines", () => {
+  it("takes the latest pubkey/install and collects acks", () => {
+    const r = parsePluginLines([
+      { message: `${P}pubkey AAA`, timestamp: 1 },
+      { message: "noise", timestamp: 2 },
+      { message: `${P}cred-ack F1 123`, timestamp: 3 },
+      { message: `${P}pubkey BBB`, timestamp: 4 },
+      { message: `${P}install-fail oops`, timestamp: 5 },
+      { message: `${P}install-ok 1.2`, timestamp: 6 },
+      { message: `${P}cred-ack F2 456\n${P}cred-ack F1 789`, timestamp: 7 },
+    ]);
+    expect(r.pubkey).toBe("BBB");
+    expect(r.install).toEqual({ ok: true, detail: "1.2" });
+    expect(r.acks).toEqual([{ flowId: "F1", sentAt: 123 }, { flowId: "F2", sentAt: 456 }, { flowId: "F1", sentAt: 789 }]);
+    expect(parsePluginLines([])).toEqual({ acks: [] });
+  });
+});
+
+describe("AgentKeys (TOFU)", () => {
+  it("stores first key, keeps it when a different one appears", async () => {
+    const w = world({ dir });
+    await ready(w);
+    const a = await w.keys.refresh(w.session, "A1");
+    expect(a?.publicKey).toBe(w.kp.publicKey);
+    expect(a?.fingerprint).toBe(fingerprint(w.kp.publicKey));
+    expect(a?.keyChanged).toBeFalsy();
+    expect(new AgentKeys(w.store).get("A1")?.publicKey).toBe(w.kp.publicKey);
+    w.state.pubkey = generateKeyPair().publicKey;
+    const b = await w.keys.refresh(w.session, "A1");
+    expect(b?.keyChanged).toBe(true);
+    expect(b?.publicKey).toBe(w.kp.publicKey);
+    expect(w.keys.get("A1")?.publicKey).toBe(w.kp.publicKey);
+  });
+  it("returns stored key when logs have none; undefined when nothing known; ignores garbage keys", async () => {
+    const w = world({ dir });
+    await ready(w);
+    w.state.pubkey = "not-a-key";
+    expect(await w.keys.refresh(w.session, "A1")).toBeUndefined();
+    w.state.pubkey = w.kp.publicKey;
+    await w.keys.refresh(w.session, "A1");
+    w.state.pubkey = undefined;
+    expect((await w.keys.refresh(w.session, "A1"))?.publicKey).toBe(w.kp.publicKey);
+  });
+});
+
+describe("Handoff", () => {
+  it("acked path removes env", async () => {
+    const w = world({ dir, env: { FOO: "bar" } });
+    await ready(w);
+    w.vault.setShared("F1", { n1: { password: "s3cret" } });
+    expect(await w.handoff.send("F1", "A1")).toBe("acked");
+    expect(w.state.puts).toHaveLength(2);
+    expect(w.state.puts[0].ENEBULAR_PLUGIN_CRED).toBeTruthy();
+    expect(w.state.puts[0].ENEBULAR_PLUGIN).toBe("1");
+    expect(w.state.puts[1]).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
+    expect(w.state.puts[1].ENEBULAR_PLUGIN).toBe("1");
+    const body = w.state.opened[0];
+    expect(body).toMatchObject({ flowId: "F1", creds: { n1: { password: "s3cret" } } });
+    expect(typeof body.sentAt).toBe("number");
+    // plaintext credential never appears in any request sent to enebular
+    expect(JSON.stringify(w.f.calls.filter((c) => c.method === "PUT"))).not.toContain("s3cret");
+  });
+  it("timeout still removes env", async () => {
+    const w = world({ dir, ackMode: "never" });
+    await ready(w);
+    expect(await w.handoff.send("F1", "A1")).toBe("timeout");
+    expect(w.state.puts).toHaveLength(2);
+    expect(w.state.puts[1]).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
+    expect(w.sleeps.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(60_000 + 15_000);
+  });
+  it("an ack for another sentAt does not count", async () => {
+    const w = world({ dir, ackMode: "wrong-sentAt" });
+    await ready(w);
+    expect(await w.handoff.send("F1", "A1")).toBe("timeout");
+  });
+  it("skips handoff without pubkey", async () => {
+    const w = world({ dir });
+    w.state.pubkey = undefined;
+    await ready(w);
+    expect(await w.handoff.send("F1", "A1")).toBe("no-pubkey");
+    expect(w.state.putCount).toBe(0);
+  });
+  it("key-changed blocks send", async () => {
+    const w = world({ dir });
+    await ready(w);
+    await w.keys.refresh(w.session, "A1");
+    w.state.pubkey = generateKeyPair().publicKey;
+    expect(await w.handoff.send("F1", "A1")).toBe("key-changed");
+    expect(w.state.putCount).toBe(0);
+  });
+  it("existing user env vars are preserved", async () => {
+    const w = world({ dir, env: { FOO: "bar" } });
+    await ready(w);
+    await w.handoff.send("F1", "A1");
+    expect(w.state.puts[0].FOO).toBe("bar");
+    expect(w.state.puts[1].FOO).toBe("bar");
+  });
+  it("removal picks up env changes made in the meantime and drops a stale cred", async () => {
+    const w = world({ dir, env: { FOO: "bar", ENEBULAR_PLUGIN_CRED: "stale" } });
+    await ready(w);
+    await w.handoff.send("F1", "A1");
+    expect(w.state.puts[1]).toEqual({ FOO: "bar", ENEBULAR_PLUGIN: "1" });
+  });
+  it("bundle too large throws before any PUT", async () => {
+    const w = world({ dir });
+    await ready(w);
+    w.vault.setShared("F1", { n1: { blob: "x".repeat(10_000) } });
+    await expect(w.handoff.send("F1", "A1")).rejects.toThrow("credential bundle too large");
+    expect(w.state.putCount).toBe(0);
+  });
+  it("error while waiting still removes env and rethrows", async () => {
+    const w = world({ dir, failLogsWhileCred: true });
+    await ready(w);
+    await expect(w.handoff.send("F1", "A1")).rejects.toThrow();
+    expect(w.state.puts).toHaveLength(2);
+    expect(w.state.puts[1]).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
+  });
+  it("first PUT failure: no removal attempt, error propagates", async () => {
+    const w = world({ dir, failPut: [1] });
+    await ready(w);
+    await expect(w.handoff.send("F1", "A1")).rejects.toThrow();
+    expect(w.state.putCount).toBe(1);
+  });
+  it("removal retried up to 3 times then surfaced", async () => {
+    const w = world({ dir, failPut: [2, 3, 4] });
+    await ready(w);
+    await expect(w.handoff.send("F1", "A1")).rejects.toThrow();
+    expect(w.state.putCount).toBe(4);
+  });
+  it("removal succeeds on the third attempt", async () => {
+    const w = world({ dir, failPut: [2, 3] });
+    await ready(w);
+    expect(await w.handoff.send("F1", "A1")).toBe("acked");
+    expect(w.state.putCount).toBe(4);
+    expect(w.state.env).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
+  });
+  it("flow-disabled only when an explicit flag is false", async () => {
+    const off = world({ dir, agentExtra: { flowEnabled: false } });
+    await ready(off);
+    expect(await off.handoff.send("F1", "A1")).toBe("flow-disabled");
+    expect(off.state.putCount).toBe(0);
+    const d2 = mkdtempSync(join(tmpdir(), "enb-"));
+    const on = world({ dir: d2, agentExtra: { flowEnabled: true } });
+    await ready(on);
+    expect(await on.handoff.send("F1", "A1")).toBe("acked");
+  });
+});

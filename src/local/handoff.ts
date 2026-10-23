@@ -1,0 +1,171 @@
+import { createPublicKey } from "node:crypto";
+import { fingerprint, seal } from "../crypto/sealed";
+import { getAgent, getAgentLogs, putAgentEnv } from "../enebular/api";
+import type { LocalStore } from "../store/files";
+import type { Vault } from "../store/vault";
+import type { Session } from "./session";
+
+const PREFIX = "[enebular-plugin] ";
+const ENV_MARK = "ENEBULAR_PLUGIN";
+const ENV_CRED = "ENEBULAR_PLUGIN_CRED";
+const MAX_ENV_VALUE_BYTES = 8000;
+const REMOVE_ATTEMPTS = 3;
+const REMOVE_RETRY_MS = 1000;
+const ID = /^[A-Za-z0-9_-]+$/;
+
+export type PluginLines = {
+  pubkey?: string;
+  acks: { flowId: string; sentAt: number }[];
+  install?: { ok: boolean; detail: string };
+};
+
+/** Parses the agent's `[enebular-plugin] ...` log lines. The latest pubkey / install line wins; all acks are kept. */
+export function parsePluginLines(logs: { message: string; timestamp: number }[]): PluginLines {
+  const out: PluginLines = { acks: [] };
+  const ordered = logs.map((l, i) => ({ l, i })).sort((a, b) => a.l.timestamp - b.l.timestamp || a.i - b.i);
+  for (const { l } of ordered) {
+    for (const raw of String(l.message).split("\n")) {
+      const line = raw.trim();
+      if (!line.startsWith(PREFIX)) continue;
+      const rest = line.slice(PREFIX.length);
+      const sp = rest.indexOf(" ");
+      const kind = sp < 0 ? rest : rest.slice(0, sp);
+      const arg = sp < 0 ? "" : rest.slice(sp + 1).trim();
+      if (kind === "pubkey" && arg) out.pubkey = arg;
+      else if (kind === "cred-ack") {
+        const [flowId, at] = arg.split(/\s+/);
+        const sentAt = Number(at);
+        if (flowId && at !== undefined && Number.isFinite(sentAt)) out.acks.push({ flowId, sentAt });
+      } else if (kind === "install-ok") out.install = { ok: true, detail: arg };
+      else if (kind === "install-fail") out.install = { ok: false, detail: arg };
+    }
+  }
+  return out;
+}
+
+export type AgentKey = { publicKey: string; fingerprint: string; firstSeen: string };
+export type AgentKeyResult = AgentKey & { keyChanged?: boolean };
+
+const FILE = "agents.json";
+
+function validX25519(b64: string): boolean {
+  try {
+    const k = createPublicKey({ key: Buffer.from(b64, "base64"), format: "der", type: "spki" });
+    return k.asymmetricKeyType === "x25519";
+  } catch {
+    return false;
+  }
+}
+
+/** Trust-on-first-use store of agent public keys, persisted in agents.json. */
+export class AgentKeys {
+  constructor(private readonly store: LocalStore) {}
+
+  private all(): Record<string, AgentKey> {
+    return this.store.readJson<Record<string, AgentKey>>(FILE) ?? {};
+  }
+
+  get(agentId: string): AgentKey | undefined {
+    if (!ID.test(agentId)) return undefined;
+    const all = this.all();
+    return Object.prototype.hasOwnProperty.call(all, agentId) ? all[agentId] : undefined;
+  }
+
+  async refresh(s: Session, agentId: string): Promise<AgentKeyResult | undefined> {
+    if (!ID.test(agentId)) throw new Error(`invalid agentId: ${JSON.stringify(agentId)}`);
+    const pid = s.config().projectId;
+    if (!pid) throw new Error("no project selected");
+    const known = this.get(agentId);
+    const seen = parsePluginLines(await getAgentLogs(s.client(), pid, agentId)).pubkey;
+    if (!seen || !validX25519(seen)) return known;
+    if (known) return seen === known.publicKey ? known : { ...known, keyChanged: true };
+    const rec: AgentKey = { publicKey: seen, fingerprint: fingerprint(seen), firstSeen: new Date().toISOString() };
+    this.store.writeJson(FILE, { ...this.all(), [agentId]: rec });
+    return rec;
+  }
+}
+
+export type HandoffResult = "acked" | "timeout" | "no-pubkey" | "key-changed" | "flow-disabled";
+export type HandoffOpts = {
+  timeoutMs?: number;
+  pollMs?: number;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+};
+
+// UNVERIFIED: confirm field in Task 10
+function flowDisabled(agent: Record<string, unknown>): boolean {
+  return agent.flowEnabled === false;
+}
+
+export class Handoff {
+  private readonly timeoutMs: number;
+  private readonly pollMs: number;
+  private readonly now: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
+
+  constructor(
+    private readonly s: Session,
+    private readonly vault: Vault,
+    private readonly keys: AgentKeys,
+    opts: HandoffOpts = {},
+  ) {
+    this.timeoutMs = opts.timeoutMs ?? 300_000;
+    this.pollMs = opts.pollMs ?? 15_000;
+    this.now = opts.now ?? Date.now;
+    this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  }
+
+  async send(flowId: string, agentId: string): Promise<HandoffResult> {
+    const pid = this.s.config().projectId;
+    if (!pid) throw new Error("no project selected");
+    const key = await this.keys.refresh(this.s, agentId);
+    if (!key) return "no-pubkey";
+    if (key.keyChanged) return "key-changed";
+    const c = this.s.client();
+    const agent = await getAgent(c, pid, agentId);
+    if (flowDisabled(agent)) return "flow-disabled";
+
+    const sentAt = this.now();
+    const plain = Buffer.from(JSON.stringify({ flowId, sentAt, creds: this.vault.resolveFor(flowId, agentId) }), "utf8");
+    // AAD is the agent's key fingerprint (the agent opens with its own fingerprint).
+    const bundle = seal(key.publicKey, plain, key.fingerprint);
+    if (Buffer.byteLength(bundle, "utf8") > MAX_ENV_VALUE_BYTES) throw new Error("credential bundle too large");
+
+    // If this PUT fails we rethrow without a removal attempt (per ruling).
+    await putAgentEnv(c, pid, agentId, { ...(agent.envVariables ?? {}), [ENV_MARK]: "1", [ENV_CRED]: bundle });
+    try {
+      return await this.waitForAck(pid, agentId, flowId, sentAt);
+    } finally {
+      await this.removeCred(pid, agentId); // throws if it cannot be removed: never report success then
+    }
+  }
+
+  private async waitForAck(pid: string, agentId: string, flowId: string, sentAt: number): Promise<"acked" | "timeout"> {
+    const deadline = this.now() + this.timeoutMs;
+    for (;;) {
+      await this.sleep(this.pollMs);
+      const logs = await getAgentLogs(this.s.client(), pid, agentId);
+      if (parsePluginLines(logs).acks.some((a) => a.flowId === flowId && a.sentAt === sentAt)) return "acked";
+      if (this.now() >= deadline) return "timeout";
+    }
+  }
+
+  private async removeCred(pid: string, agentId: string): Promise<void> {
+    let last: unknown;
+    for (let i = 0; i < REMOVE_ATTEMPTS; i++) {
+      try {
+        const c = this.s.client();
+        const cur = (await getAgent(c, pid, agentId)).envVariables ?? {};
+        const { [ENV_CRED]: _drop, ...rest } = cur;
+        await putAgentEnv(c, pid, agentId, { ...rest, [ENV_MARK]: "1" });
+        return;
+      } catch (e) {
+        last = e;
+        if (i < REMOVE_ATTEMPTS - 1) await this.sleep(REMOVE_RETRY_MS);
+      }
+    }
+    const msg = last instanceof Error ? last.message : String(last);
+    throw new Error(`failed to remove ${ENV_CRED} from agent ${agentId} after ${REMOVE_ATTEMPTS} attempts: ${msg}`);
+  }
+}

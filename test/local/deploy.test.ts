@@ -1,0 +1,119 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fakeFetch, Call } from "../helpers/fakeFetch";
+import { LocalStore } from "../../src/store/files";
+import { Vault } from "../../src/store/vault";
+import { Session } from "../../src/local/session";
+import { SerialQueue } from "../../src/ops/queue";
+import { generateKeyPair, fingerprint, open } from "../../src/crypto/sealed";
+import { AgentKeys, Handoff } from "../../src/local/handoff";
+import { DeployService, isDeployDone, isDeployFailed } from "../../src/local/deploy";
+
+const P = "[enebular-plugin] ";
+let dir: string;
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "enb-")); });
+
+// Assumed (UNVERIFIED) deploy status shape: array (or {items}) of { assetVersionId, status }.
+const dep = (status: string, v = "V1") => ({ assetVersionId: v, status });
+
+describe("isDeployDone / isDeployFailed (assumed shape)", () => {
+  it("matches by version id and status", () => {
+    expect(isDeployDone([dep("succeeded")], "V1")).toBe(true);
+    expect(isDeployDone({ items: [dep("completed")] }, "V1")).toBe(true);
+    expect(isDeployDone([dep("succeeded", "V0")], "V1")).toBe(false);
+    expect(isDeployDone([dep("deploying")], "V1")).toBe(false);
+    expect(isDeployDone(null, "V1")).toBe(false);
+    expect(isDeployFailed([dep("failed")], "V1")).toBe(true);
+    expect(isDeployFailed([dep("succeeded")], "V1")).toBe(false);
+  });
+});
+
+function setup(deploysFor: (aid: string, n: number) => unknown, opts: { failDeploy?: boolean } = {}) {
+  const keyPairs: Record<string, ReturnType<typeof generateKeyPair>> = { A: generateKeyPair(), B: generateKeyPair() };
+  const envs: Record<string, Record<string, string>> = { A: {}, B: {} };
+  const opened: Record<string, any> = {};
+  const polls: Record<string, number> = { A: 0, B: 0 };
+  const base = "/projects/P1/execution-environment/agent/";
+  const f = fakeFetch((c: Call) => {
+    if (c.url.endsWith("/auth/login")) return { status: 200, body: { token: "T" } };
+    if (c.method === "POST" && c.url.endsWith("/deploys/flow")) return opts.failDeploy ? { status: 500, body: {} } : { status: 200, body: {} };
+    const [aid, rest] = (c.url.split(base)[1] ?? "").split("/");
+    if (rest === "deploys") return { status: 200, body: deploysFor(aid, ++polls[aid]) };
+    if (c.method === "GET" && rest === undefined) return { status: 200, body: { envVariables: { ...envs[aid] } } };
+    if (c.method === "PUT") { envs[aid] = { ...(c.body as any).envVariables }; return { status: 200, body: {} }; }
+    if (rest === "logs") {
+      const events: any[] = [{ message: `${P}pubkey ${keyPairs[aid].publicKey}`, timestamp: 1 }];
+      const sealed = envs[aid].ENEBULAR_PLUGIN_CRED;
+      if (sealed) {
+        const body = JSON.parse(open(keyPairs[aid].privateKey, sealed, fingerprint(keyPairs[aid].publicKey)).toString());
+        opened[aid] = body;
+        events.push({ message: `${P}cred-ack ${body.flowId} ${body.sentAt}`, timestamp: 2 });
+      }
+      return { status: 200, body: { logEventsInfo: { events } } };
+    }
+    return { status: 404, body: {} };
+  });
+  const store = new LocalStore(dir, "sec");
+  const session = new Session(store, f.fetchImpl);
+  const vault = new Vault(store);
+  const clock = { t: 5_000 };
+  const o = { timeoutMs: 60_000, pollMs: 1_000, now: () => clock.t, sleep: async (ms: number) => { clock.t += ms; } };
+  const handoff = new Handoff(session, vault, new AgentKeys(store), o);
+  const svc = new DeployService(session, new SerialQueue(), handoff, { ...o, timeoutMs: 10_000 });
+  return { f, session, vault, svc, opened, envs, clock };
+}
+const settle = async (svc: DeployService, id: string) => {
+  for (let i = 0; i < 200 && !["done", "failed"].includes(svc.job(id)!.state); i++) await new Promise((r) => setTimeout(r, 5));
+  return svc.job(id)!;
+};
+
+describe("DeployService", () => {
+  it("deploy job runs handoff per agent with its own overrides", async () => {
+    const t = setup((_a, n) => [dep(n < 2 ? "deploying" : "succeeded")]);
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    t.vault.setShared("F1", { n1: { password: "shared" } });
+    t.vault.setOverride("F1", "B", { n1: { password: "bee" } });
+    const id = t.svc.start("F1", "V1", ["A", "B"]);
+    expect(id).toMatch(/^[0-9a-f]{16,}$/);
+    expect(t.svc.job(id)!.state).toBe("deploying");
+    const job = await settle(t.svc, id);
+    expect(job.state).toBe("done");
+    expect(job.perAgent.A).toEqual({ deploy: "done", cred: "acked" });
+    expect(job.perAgent.B).toEqual({ deploy: "done", cred: "acked" });
+    expect(t.opened.A.creds.n1.password).toBe("shared");
+    expect(t.opened.B.creds.n1.password).toBe("bee");
+    const dc = t.f.calls.find((c) => c.url.endsWith("/deploys/flow"))!;
+    expect(dc.body).toEqual({ assetId: "F1", assetVersionId: "V1", targetIds: ["A", "B"] });
+    expect(t.envs.A).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
+    expect(t.envs.B).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
+  });
+  it("failed deploy skips handoff for that agent", async () => {
+    const t = setup((a) => [dep(a === "A" ? "failed" : "succeeded")]);
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const job = await settle(t.svc, t.svc.start("F1", "V1", ["A", "B"]));
+    expect(job.state).toBe("failed");
+    expect(job.perAgent.A).toEqual({ deploy: "failed", cred: "skipped" });
+    expect(job.perAgent.B.cred).toBe("acked");
+  });
+  it("deploy timeout and API failure", async () => {
+    const t = setup(() => [dep("deploying")]);
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const job = await settle(t.svc, t.svc.start("F1", "V1", ["A"]));
+    expect(job.state).toBe("failed");
+    expect(job.perAgent.A).toEqual({ deploy: "timeout", cred: "skipped" });
+    const t2 = setup(() => [], { failDeploy: true });
+    await t2.session.login("a@b.c", "pw");
+    t2.session.setProject("P1");
+    const j2 = await settle(t2.svc, t2.svc.start("F1", "V1", ["A"]));
+    expect(j2.state).toBe("failed");
+  });
+  it("unknown job id", () => {
+    const t = setup(() => []);
+    expect(t.svc.job("nope")).toBeUndefined();
+  });
+});

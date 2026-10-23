@@ -62,7 +62,7 @@ function setup(deploysFor: (aid: string, n: number) => unknown, opts: { failDepl
         opened[aid] = body;
         events.push({ message: `${P}cred-ack ${body.flowId} ${body.sentAt}`, timestamp: 2 });
       }
-      return { status: 200, body: { logEventsInfo: { events } } };
+      return { status: 200, body: { events } };
     }
     return { status: 404, body: {} };
   });

@@ -36,8 +36,8 @@ async function fakeEnebular(): Promise<Fake> {
       }
       if (req.method === "GET" && u === "/projects/P1/flows") return send(200, [{ id: "F1", title: "Demo" }]);
       if (req.method === "GET" && u === "/projects/P1/execution-environment/agent") return send(200, [{ id: "A1", title: "one" }, { id: "A2", title: "two" }]);
-      if (req.method === "GET" && u === "/projects/P1/execution-environment/agent/A1/logs") return send(200, { logEventsInfo: { events: [{ message: `[enebular-plugin] pubkey ${AGENT_KEY}`, timestamp: Date.now() }] } });
-      if (req.method === "GET" && u === "/projects/P1/execution-environment/agent/A2/logs") return send(500, {});
+      if (req.method === "GET" && u.startsWith("/projects/P1/execution-environment/agent/A1/logs/filter?startTime=")) return send(200, { events: [{ message: `[enebular-plugin] pubkey ${AGENT_KEY}`, timestamp: Date.now() }] });
+      if (req.method === "GET" && u.startsWith("/projects/P1/execution-environment/agent/A2/logs/filter?")) return send(500, {});
       if (req.method === "PUT" && u === "/projects/P1/flows/F1/source") { puts.push(JSON.parse(b)); return send(200, {}); }
       send(404, {});
     });

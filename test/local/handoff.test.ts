@@ -50,7 +50,7 @@ export function world(opts: { env?: Record<string, string>; agentExtra?: Record<
         const at = opts.ackMode === "wrong-sentAt" ? body.sentAt + 1 : body.sentAt;
         events.push({ message: `${P}cred-ack ${body.flowId} ${at}`, timestamp: 2 });
       }
-      return { status: 200, body: { logEventsInfo: { events } } };
+      return { status: 200, body: { events } };
     }
     return { status: 404, body: {} };
   });
@@ -148,6 +148,11 @@ describe("Handoff", () => {
     expect(w.state.puts[1]).not.toHaveProperty("ENEBULAR_PLUGIN_CRED");
     expect(w.state.puts[1].ENEBULAR_PLUGIN).toBe("1");
     const body = w.state.opened[0];
+    // R11: the ack poll asks logs/filter for [sentAt - 60 s, now]
+    const q = w.f.calls.filter((c) => c.url.includes("/logs/filter?")).map((c) => new URL(c.url).searchParams);
+    const ackPoll = q.find((p) => Number(p.get("startTime")) === body.sentAt - 60_000);
+    expect(ackPoll).toBeDefined();
+    expect(Number(ackPoll!.get("endTime"))).toBeGreaterThanOrEqual(body.sentAt);
     expect(body).toMatchObject({ flowId: "F1", creds: { n1: { password: "s3cret" } } });
     expect(typeof body.sentAt).toBe("number");
     // plaintext credential never appears in any request sent to enebular

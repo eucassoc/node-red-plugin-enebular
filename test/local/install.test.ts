@@ -43,11 +43,11 @@ function setup(o: Opts) {
       if ("ENEBULAR_PLUGIN_RESTART" in env || (env.ENEBULAR_PLUGIN && !o.env?.ENEBULAR_PLUGIN)) restarted = true;
       return { status: 200, body: {} };
     }
-    if (u.endsWith("/agent/A/logs")) {
+    if (u.includes("/agent/A/logs/filter?")) {
       const events: any[] = [{ message: `${P}install-ok OLD-STALE`, timestamp: 1 }];
       if (deployed && o.installLine) events.push({ message: `${P}${o.installLine}`, timestamp: clock.t });
       if (restarted && o.pubkey) events.push({ message: `${P}pubkey AAAA`, timestamp: clock.t });
-      return { status: 200, body: { logEventsInfo: { events } } };
+      return { status: 200, body: { events } };
     }
     return { status: 404, body: {} };
   });
@@ -97,6 +97,10 @@ describe("InstallService", () => {
     const dc = t.f.calls.find((c) => c.url.endsWith("/deploys/file"))!;
     expect(dc.body).toEqual({ assetId: "AS1", assetVersionId: "V1", targetIds: ["A"] });
     expect(t.getEnv()).toEqual({ FOO: "bar", ENEBULAR_PLUGIN: "1" });
+    // R11: log polls ask logs/filter from the start (and restart) time minus 60 s, up to now
+    const starts = t.f.calls.filter((c) => c.url.includes("/logs/filter?")).map((c) => Number(new URL(c.url).searchParams.get("startTime")));
+    expect(starts[0]).toBe(1_000_000 - 60_000);
+    expect(Math.max(...starts)).toBeGreaterThan(1_000_000 - 60_000); // the pubkey wait starts at the restart time
     const vt = (t.f.calls.find((c) => c.url.endsWith("/assets/AS1/versions"))!.body as any).title as string;
     expect(vt.length).toBeLessThanOrEqual(30); // enebular rejects longer titles (verified)
   });

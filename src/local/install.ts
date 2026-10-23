@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { createFileVersion, deleteAsset, deployFile, getAgent, getAgentLogs, putAgentEnv, uploadFileAsset } from "../enebular/api";
 import type { SerialQueue } from "../ops/queue";
-import { logsSince, parsePluginLines } from "./handoff";
+import { LOG_SKEW_MS, logsSince, parsePluginLines } from "./handoff";
 import type { Session } from "./session";
 
 const run = promisify(execFile);
@@ -20,8 +20,6 @@ const MAX_TIME_S = 1800;
 const DELETE_ATTEMPTS = 3;
 const DELETE_RETRY_MS = 1000;
 const MARKER = "__PAYLOAD__";
-// Agent log timestamps come from another clock; accept lines a little older than our own start time.
-const CLOCK_SLACK_MS = 60_000;
 
 /** Packs this package with `npm pack` and appends the base64 tarball after the `__PAYLOAD__` line of installer/install.sh. */
 export async function buildInstaller(pkgDir: string): Promise<Buffer> {
@@ -127,8 +125,8 @@ export class InstallService {
     let result: { ok: boolean; detail: string } | undefined;
     for (;;) {
       await this.sleep(this.pollMs);
-      const logs = await getAgentLogs(this.s.client(), pid, agentId);
-      result = parsePluginLines(logsSince(logs, startedAt - CLOCK_SLACK_MS)).install;
+      const logs = await getAgentLogs(this.s.client(), pid, agentId, { startTime: startedAt - LOG_SKEW_MS, endTime: this.now() });
+      result = parsePluginLines(logsSince(logs, startedAt - LOG_SKEW_MS)).install;
       if (result || this.now() >= deadline) break;
     }
     if (!result) return { ok: false, detail: "install timed out waiting for the agent" };
@@ -143,8 +141,8 @@ export class InstallService {
       const pkDeadline = restartedAt + this.pubkeyTimeoutMs;
       for (;;) {
         await this.sleep(this.pollMs);
-        const logs = await getAgentLogs(this.s.client(), pid, agentId);
-        if (parsePluginLines(logsSince(logs, restartedAt - CLOCK_SLACK_MS)).pubkey) { seen = true; break; }
+        const logs = await getAgentLogs(this.s.client(), pid, agentId, { startTime: restartedAt - LOG_SKEW_MS, endTime: this.now() });
+        if (parsePluginLines(logsSince(logs, restartedAt - LOG_SKEW_MS)).pubkey) { seen = true; break; }
         if (this.now() >= pkDeadline) break;
       }
     } catch (e) {

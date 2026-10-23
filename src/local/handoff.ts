@@ -12,6 +12,10 @@ const MAX_ENV_VALUE_BYTES = 8000;
 const REMOVE_ATTEMPTS = 3;
 const REMOVE_RETRY_MS = 1000;
 const ID = /^[A-Za-z0-9_-]+$/;
+/** Agent log timestamps come from another clock: log windows start this much before our own send/start time (R11). */
+export const LOG_SKEW_MS = 60_000;
+/** How far back a key refresh looks for the agent's boot-time pubkey line (keys are stored once learned). */
+export const KEY_LOOKBACK_MS = 6 * 60 * 60_000;
 
 /**
  * Normalizes an agent log timestamp to epoch ms. enebular returns epoch-ms numbers (verified); also accept
@@ -102,7 +106,7 @@ export class AgentKeys {
     const pid = s.config().projectId;
     if (!pid) throw new Error("no project selected");
     const known = this.get(agentId);
-    const seen = parsePluginLines(await getAgentLogs(s.client(), pid, agentId)).pubkey;
+    const seen = parsePluginLines(await getAgentLogs(s.client(), pid, agentId, { startTime: Date.now() - KEY_LOOKBACK_MS })).pubkey;
     if (!seen || !validX25519(seen)) return known;
     if (known) return seen === known.publicKey ? known : { ...known, keyChanged: true };
     const rec: AgentKey = { publicKey: seen, fingerprint: fingerprint(seen), firstSeen: new Date().toISOString() };
@@ -176,7 +180,7 @@ export class Handoff {
     const deadline = this.now() + this.timeoutMs;
     for (;;) {
       await this.sleep(this.pollMs);
-      const logs = await getAgentLogs(this.s.client(), pid, agentId);
+      const logs = await getAgentLogs(this.s.client(), pid, agentId, { startTime: sentAt - LOG_SKEW_MS, endTime: this.now() });
       if (parsePluginLines(logs).acks.some((a) => a.flowId === flowId && a.sentAt === sentAt)) return "acked";
       if (this.now() >= deadline) return "timeout";
     }

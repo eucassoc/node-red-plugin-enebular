@@ -132,15 +132,39 @@ describe('api routes', () => {
     });
   });
 
-  it('getAgentLogs returns {message, timestamp} events from the latest stream', async () => {
-    const { client, calls } = setup({ logEventsInfo: { events: [{ message: 'm', timestamp: 2, extra: 1 }, { timestamp: 3 }] } });
-    const res = await api.getAgentLogs(client, 'p1', 'a1');
-    expect(calls[1].url).toBe(`${base}/projects/p1/execution-environment/agent/a1/logs`);
+  it('getAgentLogs GETs logs/filter for the window and maps {message, timestamp}', async () => {
+    const { client, calls } = setup({ events: [{ eventId: 'e', message: 'm', timestamp: 2, extra: 1 }, { timestamp: 3 }] });
+    const res = await api.getAgentLogs(client, 'p1', 'a1', { startTime: 1000.7, endTime: 2000 });
+    expect(calls[1].url).toBe(`${base}/projects/p1/execution-environment/agent/a1/logs/filter?startTime=1000&endTime=2000`);
     expect(res).toEqual([{ message: 'm', timestamp: 2 }, { message: '', timestamp: 3 }]);
   });
 
-  it('getAgentLogs returns [] when there are no events', async () => {
-    expect(await api.getAgentLogs(setup({}).client, 'p1', 'a1')).toEqual([]);
+  it('getAgentLogs follows nextToken and stops on a missing or repeated token', async () => {
+    const pages: Record<string, unknown> = {
+      '': { events: [{ message: 'a', timestamp: 1 }], nextToken: 'T1' },
+      T1: { events: [], nextToken: 'T2/+' },
+      'T2/+': { events: [{ message: 'b', timestamp: 2 }], nextToken: 'T2/+' },
+    };
+    const f = fakeFetch((c) => {
+      if (c.url.endsWith('/auth/login')) return { status: 200, body: { token: 't' } };
+      const tok = new URL(c.url).searchParams.get('nextToken') ?? '';
+      return { status: 200, body: pages[tok] };
+    });
+    const client = new EnebularClient(cfg, f.fetchImpl);
+    expect(await api.getAgentLogs(client, 'p1', 'a1', { startTime: 1, endTime: 9 })).toEqual([{ message: 'a', timestamp: 1 }, { message: 'b', timestamp: 2 }]);
+    expect(f.calls.slice(1).map((c) => new URL(c.url).searchParams.get('nextToken'))).toEqual([null, 'T1', 'T2/+']);
+  });
+
+  it('getAgentLogs caps the number of pages', async () => {
+    let n = 0;
+    const f = fakeFetch((c) => (c.url.endsWith('/auth/login') ? { status: 200, body: { token: 't' } } : { status: 200, body: { events: [], nextToken: `t${++n}` } }));
+    expect(await api.getAgentLogs(new EnebularClient(cfg, f.fetchImpl), 'p1', 'a1', { startTime: 1 })).toEqual([]);
+    expect(f.calls.length - 1).toBe(20);
+  });
+
+  it('getAgentLogs returns [] when there are no events and rejects a bad window', async () => {
+    expect(await api.getAgentLogs(setup({}).client, 'p1', 'a1', { startTime: 1 })).toEqual([]);
+    await expect(api.getAgentLogs(setup({}).client, 'p1', 'a1', { startTime: NaN })).rejects.toThrow(/invalid log window/);
   });
 
   it('deployFlow posts to deploys/flow', async () => {

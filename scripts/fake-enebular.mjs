@@ -153,6 +153,14 @@ const server = http.createServer(async (req, res) => {
     }
     return json(res, 200, { ok: true });
   }
+  if (m === "GET" && (x = p.match(new RegExp(`^${ag}/(\\w+)/logs/filter$`)))) {
+    // real API (verified): {events, nextToken} within [startTime, endTime] across streams
+    const a = agents[x[1]];
+    if (!a) return json(res, 404, { message: "no such agent" });
+    const st = Number(u.searchParams.get("startTime")), et = Number(u.searchParams.get("endTime"));
+    if (!Number.isFinite(st) || !Number.isFinite(et)) return json(res, 400, { message: "Given parameter startTime is invalid." });
+    return json(res, 200, { events: a.logs.filter((l) => l.timestamp >= st && l.timestamp <= et) });
+  }
   if ((x = p.match(new RegExp(`^${ag}/(\\w+)(/\\w[\\w-]*)?$`)))) {
     const a = agents[x[1]];
     if (!a) return json(res, 404, { message: "no such agent" });
@@ -160,7 +168,7 @@ const server = http.createServer(async (req, res) => {
       const deviceInfo = Object.keys(a.envVariables).length ? { envVariables: a.envVariables } : {};
       return json(res, 200, { device: { ...publicAgent(a), deviceInfo }, userAcl: {} });
     }
-    if (m === "GET" && x[2] === "/logs") return json(res, 200, { logEventsInfo: { events: a.logs } });
+    if (m === "GET" && x[2] === "/logs") return json(res, 200, { logEventsInfo: { events: a.logs.slice(-20) } }); // real API: newest stream only
     if (m === "GET" && x[2] === "/deploys") return json(res, 200, { deploys: a.deploys });
     if (m === "PUT" && x[2] === "/env-variables") {
       const prev = a.envVariables;

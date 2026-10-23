@@ -115,13 +115,33 @@ export function putAgentEnv(c: EnebularClient, pid: string, aid: string, env: Re
   return c.request<unknown>('PUT', `${agentBase(pid)}/${encodeURIComponent(aid)}/env-variables`, { envVariables: env });
 }
 
-/** Latest log stream of the agent (verified); reflects with ~30-60s delay. */
-export async function getAgentLogs(c: EnebularClient, pid: string, aid: string) {
-  const res = await c.request<{ logEventsInfo?: { events?: { message?: string; timestamp?: number }[] } }>(
-    'GET',
-    `${agentBase(pid)}/${encodeURIComponent(aid)}/logs`,
-  );
-  return (res?.logEventsInfo?.events ?? []).map((e) => ({ message: String(e.message ?? ''), timestamp: e.timestamp ?? 0 }));
+export type LogWindow = { startTime: number; endTime?: number };
+const LOG_MAX_PAGES = 20;
+
+/**
+ * Agent log events in [startTime, endTime] (ms; endTime defaults to now), oldest first (verified).
+ * GET .../logs returns only the newest log stream, so lines are lost when a stream rolls over between polls;
+ * GET .../logs/filter?startTime&endTime returns {events, nextToken} across streams. Follows nextToken
+ * (at most LOG_MAX_PAGES pages; stops on a missing or repeated token). Lines reach enebular ~30-60 s late.
+ */
+export async function getAgentLogs(c: EnebularClient, pid: string, aid: string, w: LogWindow) {
+  const start = Math.floor(w.startTime);
+  const end = Math.floor(w.endTime ?? Date.now());
+  if (!Number.isFinite(start) || !Number.isFinite(end)) throw new Error('invalid log window');
+  const out: { message: string; timestamp: number }[] = [];
+  let token: string | undefined;
+  for (let page = 0; page < LOG_MAX_PAGES; page++) {
+    const q = `startTime=${start}&endTime=${end}${token ? `&nextToken=${encodeURIComponent(token)}` : ''}`;
+    const res = await c.request<{ events?: { message?: string; timestamp?: number }[]; nextToken?: string | null }>(
+      'GET',
+      `${agentBase(pid)}/${encodeURIComponent(aid)}/logs/filter?${q}`,
+    );
+    for (const e of res?.events ?? []) out.push({ message: String(e.message ?? ''), timestamp: e.timestamp ?? 0 });
+    const next = typeof res?.nextToken === 'string' && res.nextToken ? res.nextToken : undefined;
+    if (!next || next === token) break;
+    token = next;
+  }
+  return out;
 }
 
 export function deployFlow(c: EnebularClient, pid: string, args: DeployArgs) {

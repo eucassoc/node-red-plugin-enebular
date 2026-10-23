@@ -1,13 +1,13 @@
 import { describe, it, expect, beforeAll, afterEach } from "vitest";
 import { execSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { startNodeRed } from "../helpers/nodered";
 import { LocalStore } from "../../src/store/files";
 import { Vault } from "../../src/store/vault";
-import { generateKeyPair } from "../../src/crypto/sealed";
+import { fingerprint, generateKeyPair } from "../../src/crypto/sealed";
 
 const AGENT_KEY = generateKeyPair().publicKey;
 
@@ -19,10 +19,12 @@ const FLOW = [
   { id: "m1", type: "mqtt in", z: "t1", topic: "x", broker: "b1", x: 1, y: 1, wires: [[]] },
 ];
 
-type Fake = { url: string; puts: any[]; reqs: string[]; close: () => Promise<void> };
+type Fake = { url: string; puts: any[]; reqs: string[]; envPuts: any[]; agentEnv: Record<string, string>; close: () => Promise<void> };
 async function fakeEnebular(): Promise<Fake> {
   const puts: any[] = [];
   const reqs: string[] = [];
+  const envPuts: any[] = [];
+  const state = { agentEnv: { FOO: "bar", NRPE_PLUGIN: "1", NRPE_PLUGIN_CRED: "sealed-leftover" } as Record<string, string> };
   const srv: Server = createServer((req, res) => {
     let b = "";
     req.on("data", (d) => (b += d));
@@ -39,12 +41,19 @@ async function fakeEnebular(): Promise<Fake> {
       if (req.method === "GET" && u.startsWith("/projects/P1/execution-environment/agent/A1/logs/filter?startTime=")) return send(200, { events: [{ message: `[enebular-plugin] pubkey ${AGENT_KEY}`, timestamp: Date.now() }] });
       if (req.method === "GET" && u.startsWith("/projects/P1/execution-environment/agent/A2/logs/filter?")) return send(500, {});
       if (req.method === "PUT" && u === "/projects/P1/flows/F1/source") { puts.push(JSON.parse(b)); return send(200, {}); }
+      if (req.method === "DELETE" && u === "/projects/P1/assets/AS1") return send(200, {});
+      if (req.method === "GET" && u === "/projects/P1/execution-environment/agent/A1") return send(200, { device: { id: "A1", deviceInfo: { envVariables: { ...state.agentEnv } } } });
+      if (req.method === "PUT" && u === "/projects/P1/execution-environment/agent/A1/env-variables") {
+        state.agentEnv = JSON.parse(b).envVariables;
+        envPuts.push(state.agentEnv);
+        return send(200, {});
+      }
       send(404, {});
     });
   });
   await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
   const port = (srv.address() as { port: number }).port;
-  return { url: `http://127.0.0.1:${port}`, puts, reqs, close: () => new Promise((r) => { srv.close(() => r()); srv.closeAllConnections?.(); }) };
+  return { url: `http://127.0.0.1:${port}`, puts, reqs, envPuts, get agentEnv() { return state.agentEnv; }, close: () => new Promise((r) => { srv.close(() => r()); srv.closeAllConnections?.(); }) };
 }
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -85,7 +94,9 @@ async function boot(o: { adminAuth?: boolean; role?: string; settings?: Record<s
     let json: any; try { json = JSON.parse(text); } catch { json = text; }
     return { status: r.status, json, text };
   };
-  return { fake, userDir, call, base };
+  /** A POST without Content-Type (what a cross-site form or a simple request could send). */
+  const rawPost = async (path: string) => (await fetch(base + path, { method: "POST", headers: token ? { authorization: `Bearer ${token}` } : {} })).status;
+  return { fake, userDir, call, base, rawPost, log: nr.log };
 }
 
 async function loggedInAndOpened(h: Awaited<ReturnType<typeof boot>>) {
@@ -130,6 +141,83 @@ describe("local role", () => {
     expect(files).toHaveLength(1);
     expect(files[0]).toMatch(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d/);
     expect(files[0]).not.toContain(":");
+  }, 90_000);
+
+  it("open writes a plain 0600 backup; restore-backup puts the previous flows back and unbinds the flow", async () => {
+    const h = await boot({ adminAuth: true });
+    const orig = [{ id: "o1", type: "tab", label: "Orig" }, { id: "o2", type: "inject", z: "o1", x: 1, y: 1, wires: [[]] }];
+    expect((await h.call("POST", "/flows", orig)).status).toBeLessThan(300);
+    expect((await h.call("GET", "/enebular/status")).json.hasBackup).toBe(false);
+    expect((await loggedInAndOpened(h)).status).toBe(200);
+    const dir = join(h.userDir, ".enebular", "backups");
+    const [file] = readdirSync(dir);
+    const backup = JSON.parse(readFileSync(join(dir, file), "utf8"));
+    expect(Array.isArray(backup)).toBe(true); // plain JSON, not {"$": ...}
+    expect(backup.map((n: any) => n.id).sort()).toEqual(["o1", "o2"]);
+    expect(statSync(join(dir, file)).mode & 0o777).toBe(0o600);
+    expect((await h.call("GET", "/enebular/status")).json).toMatchObject({ hasBackup: true, openFlow: { id: "F1" } });
+
+    expect(await h.rawPost("/enebular/restore-backup")).toBe(415);
+    expect(((await h.call("GET", "/flows")).json as any[]).map((n) => n.id).sort()).toEqual(["b1", "m1", "t1"]);
+    const r = await h.call("POST", "/enebular/restore-backup", {});
+    expect(r.status).toBe(200);
+    expect(r.json).toEqual({ ok: true, backup: file });
+    expect(((await h.call("GET", "/flows")).json as any[]).map((n) => n.id).sort()).toEqual(["o1", "o2"]);
+    expect((await h.call("GET", "/enebular/status")).json.openFlow).toBeNull();
+    // the admin API call carried the caller's token: without it the plugin endpoint itself is refused
+    expect((await h.call("POST", "/enebular/restore-backup", {}, false)).status).toBe(401);
+  }, 90_000);
+
+  it("body-less mutating POSTs require Content-Type application/json (415)", async () => {
+    const h = await boot();
+    await h.call("POST", "/enebular/login", { email: "a@b.c", password: "hunter2" });
+    await h.call("POST", "/enebular/project", { projectId: "P1" });
+    const n = h.fake.reqs.length;
+    for (const p of ["/enebular/logout", "/enebular/agents/A1/install", "/enebular/agents/A1/forget-key", "/enebular/restore-backup"]) {
+      expect(await h.rawPost(p), p).toBe(415);
+    }
+    expect(h.fake.reqs.length).toBe(n);
+    expect((await h.call("GET", "/enebular/status")).json.loggedIn).toBe(true); // logout did not happen
+    expect((await h.call("POST", "/enebular/logout", {})).status).toBe(200);
+    expect((await h.call("GET", "/enebular/status")).json.loggedIn).toBe(false);
+  }, 90_000);
+
+  it("GET /agents reports a changed key with both fingerprints; forget-key lets the next refresh re-pin", async () => {
+    const h = await boot();
+    await loggedInAndOpened(h);
+    const pinned = generateKeyPair().publicKey;
+    new LocalStore(h.userDir, SECRET).writeJson("agents.json", { A1: { publicKey: pinned, fingerprint: fingerprint(pinned), firstSeen: "2026-01-01T00:00:00Z" } });
+    const r = await h.call("GET", "/enebular/agents");
+    const a1 = r.json.find((a: any) => a.id === "A1");
+    expect(a1).toMatchObject({ hasPlugin: true, keyChanged: true, fingerprint: fingerprint(pinned), newFingerprint: fingerprint(AGENT_KEY) });
+    expect(r.json.find((a: any) => a.id === "A2").keyChanged).toBe(false);
+    expect((await h.call("POST", "/enebular/agents/..%2Fx/forget-key", {})).status).toBe(400);
+    const f = await h.call("POST", "/enebular/agents/A1/forget-key", {});
+    expect(f.status).toBe(200);
+    expect(f.json).toEqual({ ok: true, removed: true });
+    const again = (await h.call("GET", "/enebular/agents")).json.find((a: any) => a.id === "A1");
+    expect(again).toMatchObject({ hasPlugin: true, keyChanged: false, fingerprint: fingerprint(AGENT_KEY) });
+    expect(again.newFingerprint).toBeUndefined();
+  }, 90_000);
+
+  it("sweeps leftovers recorded in pending-cleanup.json on the first enebular request, through the queue, and logs it", async () => {
+    const h = await boot();
+    mkdirSync(join(h.userDir, ".enebular"), { recursive: true, mode: 0o700 });
+    const file = join(h.userDir, ".enebular", "pending-cleanup.json");
+    writeFileSync(file, JSON.stringify({ items: [
+      { id: "r1", kind: "asset", projectId: "P1", name: "enebular-plugin-installer.sh", assetId: "AS1", at: "2026-01-01T00:00:00Z" },
+      { id: "r2", kind: "env", projectId: "P1", agentId: "A1", vars: ["NRPE_PLUGIN_CRED"], at: "2026-01-01T00:00:00Z" },
+    ] }));
+    await h.call("GET", "/enebular/status"); // not an enebular request: no sweep (and not logged in yet)
+    expect(h.fake.reqs.some((r) => r.startsWith("DELETE"))).toBe(false);
+    expect((await h.call("POST", "/enebular/login", { email: "a@b.c", password: "hunter2" })).status).toBe(200);
+    for (let i = 0; i < 100 && JSON.parse(readFileSync(file, "utf8")).items.length; i++) await new Promise((r) => setTimeout(r, 50));
+    expect(JSON.parse(readFileSync(file, "utf8")).items).toEqual([]);
+    expect(h.fake.reqs).toContain("DELETE /projects/P1/assets/AS1");
+    expect(h.fake.agentEnv).toEqual({ FOO: "bar", NRPE_PLUGIN: "1" });
+    for (let i = 0; i < 40 && !h.log().includes("cleanup: removed"); i++) await new Promise((r) => setTimeout(r, 50));
+    expect(h.log()).toContain("[enebular] cleanup: deleted installer asset AS1 in project P1");
+    expect(h.log()).toContain("[enebular] cleanup: removed NRPE_PLUGIN_CRED from agent A1");
   }, 90_000);
 
   it("open works with adminAuth", async () => {

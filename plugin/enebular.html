@@ -203,7 +203,7 @@
 
     // account + project
     var acct = section("Account", btn("log out", "enb-guard", function () {
-      api("POST", "logout").always(refresh);
+      api("POST", "logout", {}).always(refresh);
     }));
     acct.append(el("div", "", st.email || ""));
     root.append(acct);
@@ -258,8 +258,21 @@
       else row.append(btn("open", "enb-guard", function () { openFlow(f); }));
       sec.append(row);
     });
+    if (st.hasBackup) {
+      sec.append(el("div", "enb-row").append(el("span", "enb-grow enb-sub", "The flows this editor had before the last \"open\" are kept as a backup."))
+        .append(btn("restore previous flows", "enb-guard", restoreBackup)));
+    }
     sec.append(errLine(S.error.flows));
     root.append(sec);
+  }
+
+  function restoreBackup() {
+    var msg = "Replace all flows in this editor with the flows it had before the last \"open\"? The editor is no longer bound to an enebular flow afterwards" +
+      (RED.nodes.dirty() ? ", and the undeployed changes here are lost." : ".");
+    confirmDlg("Restore previous flows", msg, "restore", function () {
+      api("POST", "restore-backup", {}).done(function () { location.reload(); })
+        .fail(function (x) { RED.notify("Could not restore the backup: " + esc(errMsg(x)), "error"); });
+    });
   }
 
   function openFlow(f) {
@@ -283,7 +296,7 @@
     S.versions.forEach(function (v) {
       var row = el("div", "enb-row");
       var info = el("span", "enb-grow").append(el("div", "", titleOf(v)));
-      var sub = [v.description, v.createdAt].filter(Boolean).join(" - ");
+      var sub = [v.comment || v.description, v.createdAt].filter(Boolean).join(" - ");
       if (sub) info.append(el("div", "enb-sub", sub));
       row.append(info).append(btn("view", "", function () { viewVersion(v); }));
       sec.append(row);
@@ -337,9 +350,14 @@
       var line = el("div", "enb-sub");
       line.append(a.hasPlugin ? badge("plugin", "good") : badge("no plugin", "bad")).append(" ");
       if (a.fingerprint) line.append(el("span", "enb-mono", a.fingerprint)).append(" ");
+      if (a.keyChanged) {
+        line.append(badge("key changed", "bad")).append(" ")
+          .append(el("span", "enb-mono", "pinned " + a.fingerprint + " / now " + (a.newFingerprint || "?"))).append(" ");
+      }
       if (a.overrides) line.append(badge("overrides", "info"));
       info.append(line);
       row.append(info);
+      if (a.keyChanged) row.append(btn("forget key", "enb-guard", function () { forgetKeyDialog(a); }));
       if (st.openFlow) row.append(btn("device values", "", function () { overridesDialog(a); }));
       if (!a.hasPlugin) row.append(btn("install", "enb-guard", function () { installDialog(a); }));
       sec.append(row);
@@ -347,6 +365,23 @@
     if (!S.agents.length && !S.error.agents) sec.append(el("div", "enb-sub", "No agents."));
     sec.append(errLine(S.error.agents));
     root.append(sec);
+  }
+
+  function forgetKeyDialog(a) {
+    var c = el("div")
+      .append(el("p", "", "This agent now reports a different public key than the one pinned here. Credentials are not delivered to it until you accept the new key."))
+      .append(el("table")
+        .append(el("tr").append(el("td", "", "pinned")).append(el("td", "enb-mono", a.fingerprint)))
+        .append(el("tr").append(el("td", "", "now")).append(el("td", "enb-mono", a.newFingerprint || "?"))))
+      .append(el("p", "", "Accept the new key only if you know why it changed (for example the plugin was reinstalled on the device). Compare the new fingerprint with the one the device prints at boot ([enebular-plugin] pubkey line)."));
+    dialog("Agent key changed: " + (a.title || a.identifier || a.id), c, [
+      { text: "cancel", click: function (d) { d.dialog("close"); } },
+      { text: "forget pinned key", guard: true, click: function (d) {
+        api("POST", "agents/" + encodeURIComponent(a.id) + "/forget-key", {}).done(function () {
+          d.dialog("close"); RED.notify("Pinned key removed; the current key is pinned on the next refresh", { type: "success", timeout: 3000 }); refresh();
+        }).fail(function (x) { c.append(errLine(errMsg(x))); });
+      } }
+    ]);
   }
 
   // ---------- jobs ----------
@@ -443,7 +478,7 @@
     var dlg = dialog("Install plugin: " + (a.title || a.identifier || a.id), el("div").append(out).append(status), [
       { text: "close", click: function (d) { d.dialog("close"); } },
       { text: "install", guard: true, click: function (d) {
-        api("POST", "agents/" + encodeURIComponent(a.id) + "/install").done(function (r) {
+        api("POST", "agents/" + encodeURIComponent(a.id) + "/install", {}).done(function (r) {
           out.text("Install in progress. This can take several minutes.");
           pollJob(r.jobId, function (j, e) {
             status.empty();

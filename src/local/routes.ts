@@ -1,10 +1,11 @@
 import http from "node:http";
 import https from "node:https";
 import * as api from "../enebular/api";
-import { EnebularAuthError, EnebularHttpError, EnebularTimeoutError } from "../enebular/client";
+import { describeError, EnebularAuthError, EnebularHttpError, EnebularTimeoutError } from "../enebular/client";
 import { SerialQueue } from "../ops/queue";
 import { LocalStore } from "../store/files";
 import { Vault, type Creds } from "../store/vault";
+import { PendingCleanup } from "./cleanup";
 import { DeployService } from "./deploy";
 import { FlowService } from "./flows";
 import { AgentKeys, Handoff } from "./handoff";
@@ -18,6 +19,7 @@ type Request = { method: string; path: string; body?: unknown; headers: http.Inc
 type Response = { headersSent: boolean; status(n: number): Response; json(v: unknown): void };
 
 class BadRequest extends Error {}
+class UnsupportedMediaType extends Error {}
 class AdminTimeout extends Error {
   constructor() {
     super("local admin API timeout");
@@ -91,6 +93,9 @@ function adminCall(base: URL, path: string, method: string, authz: string | unde
 
 type Ctx = {
   store: LocalStore;
+  /** Plain (unencrypted) store under the same .enebular/: flow backups and pending-cleanup.json (no secrets). */
+  plain: LocalStore;
+  pending: PendingCleanup;
   session: Session;
   vault: Vault;
   flows: FlowService;
@@ -109,19 +114,75 @@ export function registerRoutes(RED: RED): void {
   function c(): Ctx {
     if (ctx) return ctx;
     const store = new LocalStore(RED.settings.userDir, resolveSecret(RED) ?? false);
+    const plain = new LocalStore(RED.settings.userDir, false);
+    const pending = new PendingCleanup(plain);
     const session = new Session(store, fetchImpl);
     const vault = new Vault(store);
     const queue = new SerialQueue();
     const warn = (m: string) => RED.log.warn(`[enebular] ${m}`);
     const keys = new AgentKeys(store, warn);
-    const handoff = new Handoff(session, vault, keys, { warn });
+    const handoff = new Handoff(session, vault, keys, { warn, pending });
     ctx = {
-      store, session, vault, queue, keys,
+      store, plain, pending, session, vault, queue, keys,
       flows: new FlowService(session, vault, queue),
       deploy: new DeployService(session, queue, handoff),
-      install: new InstallService(session, queue, { warn }),
+      install: new InstallService(session, queue, { warn, pending }),
     };
     return ctx;
+  }
+
+  // Lazy sweep of enebular leftovers from jobs this Node-RED did not finish (it stopped mid-job). Runs through the
+  // shared queue, so it never overlaps a deploy/install; failed items stay recorded and are retried a minute later.
+  const SWEEP_RETRY_MS = 60_000;
+  let sweepQueued = false;
+  let sweepRetryAt = 0;
+  function sweep(x: Ctx): void {
+    if (sweepQueued || Date.now() < sweepRetryAt) return;
+    const cfg = x.session.config();
+    if (!cfg.email || !cfg.password) return;
+    let n: number;
+    try {
+      n = x.pending.list().length;
+    } catch (e) {
+      RED.log.warn(`[enebular] cannot read pending-cleanup.json: ${describeError(e)}`);
+      sweepRetryAt = Date.now() + SWEEP_RETRY_MS;
+      return;
+    }
+    if (!n) return;
+    sweepQueued = true;
+    x.queue
+      .run(() => x.pending.sweep(x.session))
+      .then(
+        (r) => {
+          for (const m of r.done) RED.log.info(`[enebular] cleanup: ${m}`);
+          for (const m of r.failed) RED.log.warn(`[enebular] cleanup failed, will retry: ${m}`);
+          sweepRetryAt = r.failed.length ? Date.now() + SWEEP_RETRY_MS : 0;
+        },
+        (e) => {
+          RED.log.warn(`[enebular] cleanup failed, will retry: ${describeError(e)}`);
+          sweepRetryAt = Date.now() + SWEEP_RETRY_MS;
+        },
+      )
+      .finally(() => { sweepQueued = false; });
+  }
+  /** The context for a request that talks to enebular: starts a pending sweep first (queued ahead of the request's own job). */
+  function en(): Ctx {
+    const x = c();
+    sweep(x);
+    return x;
+  }
+
+  const BACKUPS = "backups";
+  const newestBackup = (x: Ctx): string | undefined =>
+    x.plain.list(BACKUPS).filter((f) => /^[0-9TZ.-]+\.json$/.test(f)).sort().at(-1);
+  /** Backups are plain JSON (they come from GET /flows: no credentials); older ones may still be encrypted. */
+  function readBackup(x: Ctx, name: string): unknown {
+    try {
+      return x.plain.readJson(`${BACKUPS}/${name}`);
+    } catch (e) {
+      if (/encrypted/.test((e as Error).message)) return x.store.readJson(`${BACKUPS}/${name}`);
+      throw e;
+    }
   }
 
   const openFlowId = (x: Ctx): string => {
@@ -139,6 +200,7 @@ export function registerRoutes(RED: RED): void {
         if (res.headersSent) return;
         const msg = e instanceof Error ? e.message : String(e);
         if (e instanceof BadRequest) res.status(400).json({ error: msg });
+        else if (e instanceof UnsupportedMediaType) res.status(415).json({ error: msg });
         else if (e instanceof EnebularHttpError) {
           const m = `enebular ${e.method} ${e.path} failed with ${e.status}`;
           RED.log.warn(`[enebular] ${m}`);
@@ -163,6 +225,15 @@ export function registerRoutes(RED: RED): void {
     if (!isObj(req.body)) throw new BadRequest("JSON object body required");
     return req.body;
   };
+  /**
+   * For mutating POSTs that carry no data: still require Content-Type application/json and a JSON object (send {}).
+   * A cross-site form or simple request cannot send that type without a CORS preflight.
+   */
+  const jsonOnly = (req: Request): void => {
+    const ct = String(req.headers["content-type"] ?? "");
+    if (!/^application\/json\s*(;|$)/i.test(ct)) throw new UnsupportedMediaType("Content-Type must be application/json");
+    body(req);
+  };
 
   get("/status", () => {
     const x = c();
@@ -173,32 +244,36 @@ export function registerRoutes(RED: RED): void {
       projectId: cfg.projectId ?? null,
       openFlow: cfg.openFlowId ? { id: cfg.openFlowId, title: cfg.openFlowTitle ?? cfg.openFlowId } : null,
       plaintext: x.store.plaintext,
+      hasBackup: !!newestBackup(x),
     };
   });
 
   post("/login", async (req) => {
     const b = body(req);
     await c().session.login(str(b.email, "email"), str(b.password, "password"));
+    sweepRetryAt = 0;
+    sweep(c());
     return { ok: true };
   });
-  post("/logout", () => {
+  post("/logout", (req) => {
+    jsonOnly(req);
     c().session.logout();
     return { ok: true };
   });
-  get("/projects", () => api.listProjects(c().session.client()));
+  get("/projects", () => api.listProjects(en().session.client()));
   post("/project", (req) => {
     c().session.setProject(id(body(req).projectId, "projectId"));
     return { ok: true };
   });
   get("/flows", () => {
-    const x = c();
+    const x = en();
     const pid = x.session.config().projectId;
     if (!pid) throw new BadRequest("no enebular project selected");
     return api.listFlows(x.session.client(), pid);
   });
 
   post("/open", (req) => {
-    const x = c();
+    const x = en();
     const b = body(req);
     const flowId = id(b.flowId, "flowId");
     const authz = req.headers.authorization;
@@ -209,7 +284,7 @@ export function registerRoutes(RED: RED): void {
       // (2) back up the current flows
       const cur = await adminCall(base, "flows", "GET", authz, { "Node-RED-API-Version": "v1" });
       if (cur.status !== 200) throw new Error(`could not read current flows (HTTP ${cur.status})`);
-      x.store.writeJson(`backups/${new Date().toISOString().replace(/:/g, "-")}.json`, JSON.parse(cur.text));
+      x.plain.writeJson(`${BACKUPS}/${new Date().toISOString().replace(/:/g, "-")}.json`, JSON.parse(cur.text));
       let title = typeof b.title === "string" && b.title ? b.title : "";
       if (!title) {
         try {
@@ -229,8 +304,25 @@ export function registerRoutes(RED: RED): void {
     });
   });
 
-  post("/save", (req) => {
+  post("/restore-backup", (req) => {
+    jsonOnly(req);
     const x = c();
+    const authz = req.headers.authorization;
+    const base = adminBase(RED);
+    return x.queue.run(async () => {
+      const name = newestBackup(x);
+      if (!name) throw new BadRequest("no backup to restore");
+      const flows = readBackup(x, name);
+      if (!Array.isArray(flows)) throw new Error(`backup ${name} is not a flow array`);
+      const r = await adminCall(base, "flows", "POST", authz, { "Node-RED-Deployment-Type": "full", "Node-RED-API-Version": "v1" }, JSON.stringify(flows));
+      if (r.status < 200 || r.status >= 300) throw new Error(`could not apply flows (HTTP ${r.status})`);
+      x.session.clearOpenFlow();
+      return { ok: true, backup: name };
+    });
+  });
+
+  post("/save", (req) => {
+    const x = en();
     const b = body(req);
     if (!Array.isArray(b.flows) || !b.flows.every((n) => isObj(n) && typeof n.id === "string" && typeof n.type === "string")) throw new BadRequest("flows must be an array of nodes");
     const pk = b.packages ?? {};
@@ -241,33 +333,57 @@ export function registerRoutes(RED: RED): void {
   });
 
   get("/versions", () => {
-    const x = c();
+    const x = en();
     return x.flows.listVersions(openFlowId(x));
   });
   get("/versions/:vid", (req) => {
-    const x = c();
+    const x = en();
     return x.flows.getVersion(openFlowId(x), id(req.params.vid, "versionId"));
   });
   post("/versions", (req) => {
-    const x = c();
+    const x = en();
     const b = body(req);
     if (!Array.isArray(b.flows)) throw new BadRequest("flows must be an array");
     return x.flows.createVersion(openFlowId(x), str(b.title, "title"), typeof b.description === "string" ? b.description : "", b.flows as api.Node[]);
   });
 
   get("/agents", async () => {
-    const x = c();
+    const x = en();
     const pid = x.session.config().projectId;
     if (!pid) throw new BadRequest("no enebular project selected");
     const list = await api.listAgents(x.session.client(), pid);
     // Learn keys from agent logs first (TOFU), so an installed agent shows as "plugin" before any deploy.
-    await Promise.all(list.map((a) => x.keys.refresh(x.session, a.id).catch(() => RED.log.warn(`[enebular] could not read the plugin key of agent ${a.id}`))));
+    const seen = await Promise.all(
+      list.map((a) =>
+        x.keys.refresh(x.session, a.id).catch(() => {
+          RED.log.warn(`[enebular] could not read the plugin key of agent ${a.id}`);
+          return undefined;
+        }),
+      ),
+    );
     const fid = x.session.config().openFlowId;
     const ov = fid ? x.vault.listOverrides(fid) : [];
-    return list.map((a) => {
+    return list.map((a, i) => {
       const k = x.keys.get(a.id);
-      return { ...a, hasPlugin: !!k, overrides: ov.includes(a.id), ...(k ? { fingerprint: k.fingerprint } : {}) };
+      const r = seen[i];
+      const changed = !!(k && r?.keyChanged && r.publicKey === k.publicKey);
+      return {
+        ...a,
+        hasPlugin: !!k,
+        overrides: ov.includes(a.id),
+        ...(k ? { fingerprint: k.fingerprint } : {}),
+        keyChanged: changed,
+        ...(changed ? { newFingerprint: r!.newFingerprint } : {}),
+      };
     });
+  });
+
+  // The agent reports another key than the pinned one (reinstalled, or its key file was replaced): after the user
+  // compared both fingerprints, drop the pinned key so the next refresh pins the current one (TOFU again).
+  post("/agents/:aid/forget-key", (req) => {
+    jsonOnly(req);
+    const aid = id(req.params.aid, "agentId");
+    return { ok: true, removed: c().keys.forget(aid) };
   });
 
   post("/agents/:aid/overrides/fields", (req) => {
@@ -320,7 +436,7 @@ export function registerRoutes(RED: RED): void {
   });
 
   post("/deploy", (req) => {
-    const x = c();
+    const x = en();
     const b = body(req);
     if (!Array.isArray(b.agentIds) || b.agentIds.length === 0) throw new BadRequest("agentIds must be a non-empty array");
     for (const a of b.agentIds) id(a, "agentId");
@@ -336,5 +452,9 @@ export function registerRoutes(RED: RED): void {
     }
     return j;
   });
-  post("/agents/:aid/install", (req) => ({ jobId: c().install.start(id(req.params.aid, "agentId")) }));
+  post("/agents/:aid/install", (req) => {
+    const aid = id(req.params.aid, "agentId");
+    jsonOnly(req);
+    return { jobId: en().install.start(aid) };
+  });
 }

@@ -20,7 +20,7 @@ export async function startNodeRed(o: {
   settings?: Record<string, unknown>;
   extraSettingsJs?: string;
   env?: Record<string, string>;
-}): Promise<{ port: number; stop: () => Promise<void> }> {
+}): Promise<{ port: number; stop: () => Promise<void>; log: () => string }> {
   const port = await freePort();
   const settingsFile = join(o.userDir, "settings.js");
   const body = JSON.stringify({ uiHost: "127.0.0.1", ...(o.settings ?? {}) }, null, 2).replace(/\n}$/, "");
@@ -45,6 +45,7 @@ export async function startNodeRed(o: {
   });
   return {
     port,
+    log: () => log,
     stop: async () => {
       if (child.exitCode === null) child.kill("SIGTERM");
       const t = setTimeout(() => child.kill("SIGKILL"), 10_000);

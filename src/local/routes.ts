@@ -101,6 +101,7 @@ type Ctx = {
   flows: FlowService;
   keys: AgentKeys;
   deploy: DeployService;
+  handoff: Handoff;
   install: InstallService;
   queue: SerialQueue;
 };
@@ -124,7 +125,8 @@ export function registerRoutes(RED: RED): void {
     const handoff = new Handoff(session, vault, keys, { warn, pending, plain });
     ctx = {
       store, plain, pending, session, vault, queue, keys,
-      flows: new FlowService(session, vault, queue, plain, (m) => RED.log.info(`[enebular] ${m}`)),
+      flows: new FlowService(session, vault, queue, plain, (m) => RED.log.warn(`[enebular] ${m}`)),
+      handoff,
       deploy: new DeployService(session, queue, handoff),
       install: new InstallService(session, queue, { warn, pending }),
     };
@@ -246,6 +248,7 @@ export function registerRoutes(RED: RED): void {
       openFlow: cfg.openFlowId ? { id: cfg.openFlowId, title: cfg.openFlowTitle ?? cfg.openFlowId } : null,
       plaintext: x.store.plaintext,
       hasBackup: !!newestBackup(x),
+      notices: x.flows.takeNotices(),
     };
   });
 
@@ -364,6 +367,9 @@ export function registerRoutes(RED: RED): void {
       ),
     );
     const fid = x.session.config().openFlowId;
+    // Forget handed-off records of agents that are gone. Only for the open flow: records are keyed by ids alone, so another
+    // project's agents must not be mistaken for deleted ones.
+    if (fid) x.handoff.pruneAgents(fid, new Set(list.map((a) => a.id)));
     const ov = fid ? x.vault.listOverrides(fid) : [];
     return list.map((a, i) => {
       const k = x.keys.get(a.id);
@@ -452,17 +458,18 @@ export function registerRoutes(RED: RED): void {
     const b = body(req);
     if (!Array.isArray(b.agentIds) || b.agentIds.length === 0) throw new BadRequest("agentIds must be a non-empty array");
     for (const a of b.agentIds) id(a, "agentId");
-    const pk = b.packages ?? {};
-    if (!isObj(pk)) throw new BadRequest("packages must be an object");
+    if (b.packages !== undefined && !isObj(b.packages)) throw new BadRequest("packages must be an object");
+    const pk = b.packages as Record<string, string> | undefined;
     const fid = openFlowId(x);
     const authz = req.headers.authorization;
     const base = adminBase(RED);
     const prepare = async () => {
       const cur = await adminCall(base, "flows", "GET", authz, { "Node-RED-API-Version": "v1" });
       if (cur.status !== 200) throw new Error(`could not read the deployed flows (HTTP ${cur.status})`);
-      const local = JSON.parse(cur.text) as api.Node[];
+      let local: api.Node[];
+      try { local = JSON.parse(cur.text) as api.Node[]; } catch { throw new Error("could not read the deployed flows"); }
       if (!Array.isArray(local)) throw new Error("could not read the deployed flows");
-      return x.flows.ensureCurrentVersion(fid, local, pk as Record<string, string>, (nid) => RED.nodes.getCredentials(nid), undefined, b.force === true);
+      return x.flows.ensureCurrentVersion(fid, local, pk, (nid) => RED.nodes.getCredentials(nid), undefined, b.force === true);
     };
     return { jobId: x.deploy.startCurrent(fid, b.agentIds as string[], prepare) };
   });

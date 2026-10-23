@@ -42,7 +42,7 @@ export function putFlowSource(c: EnebularClient, pid: string, fid: string, src: 
   return c.request<unknown>('PUT', `/projects/${encodeURIComponent(pid)}/flows/${encodeURIComponent(fid)}/source`, { flow, packages: src.packages, credentialIds: [] });
 }
 
-export type VersionItem = { id: string; title?: string; comment?: string; version?: number; createdAt?: string; sourceCode?: { flow?: Node[] } };
+export type VersionItem = { id: string; title?: string; comment?: string; version?: number; createdAt?: string; sourceCode?: { flow?: Node[]; packages?: Record<string, string> } };
 export type VersionPage = { items: VersionItem[]; size?: number; pageCount?: number; pageLen?: number };
 
 /** { items: [{ id, title, comment, version, createdAt, sourceCode: { flow, ... } }], size, pageCount, pageLen } (verified; 10 per page). */

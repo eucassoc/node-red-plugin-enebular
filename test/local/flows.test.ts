@@ -103,18 +103,21 @@ describe("FlowService", () => {
 import { versionTitle, VERSION_DESCRIPTION } from "../../src/local/flows";
 
 describe("FlowService.ensureCurrentVersion (deploy-current)", () => {
-  type V = { id: string; createdAt: string; sourceCode: { flow: any[] } };
-  function world(o: { remote: any[]; versions: V[]; failPut?: boolean }) {
-    const state = { remote: o.remote, versions: o.versions };
+  type V = { id: string; createdAt: string; sourceCode: { flow: any[]; packages?: Record<string, string> } };
+  function world(o: { remote: any[]; versions: V[]; failPut?: boolean; raceFlow?: any[]; remotePackages?: Record<string, string> }) {
+    const state = { remote: o.remote, versions: o.versions, packages: o.remotePackages ?? {} };
     const f = fakeFetch((c: Call) => {
       if (c.url.endsWith("/auth/login")) return { status: 200, body: { token: "T" } };
-      if (c.method === "GET" && /\/flows\/F1$/.test(c.url)) return { status: 200, body: { assetItem: { sourceCode: { flow: state.remote, packages: {}, credentialIds: [] } } } };
+      if (c.method === "GET" && /\/flows\/F1$/.test(c.url)) return { status: 200, body: { assetItem: { sourceCode: { flow: state.remote, packages: state.packages, credentialIds: [] } } } };
       if (c.method === "PUT" && c.url.endsWith("/flows/F1/source")) {
         if (o.failPut) return { status: 500, body: {} };
-        state.remote = (c.body as any).flow; return { status: 200, body: {} };
+        state.remote = (c.body as any).flow; state.packages = (c.body as any).packages; return { status: 200, body: {} };
       }
       if (c.method === "GET" && /\/flows\/F1\/versions/.test(c.url)) return { status: 200, body: { items: state.versions, pageCount: 1 } };
-      if (c.method === "POST" && c.url.endsWith("/flows/F1/versions")) return { status: 200, body: { id: "VNEW" } };
+      if (c.method === "POST" && c.url.endsWith("/flows/F1/versions")) {
+        state.versions = [...state.versions, { id: "VNEW", createdAt: new Date().toISOString(), sourceCode: { flow: o.raceFlow ?? state.remote } }];
+        return { status: 200, body: { id: "VNEW" } };
+      }
       return { status: 404, body: {} };
     });
     const store = new LocalStore(dir, "sec");
@@ -172,6 +175,22 @@ describe("FlowService.ensureCurrentVersion (deploy-current)", () => {
     expect(posts(w)).toEqual([]);
     expect(w.vault.getShared("F1")).toEqual({});
   });
+  it("race: if the new version is not what we meant to deploy (someone saved in between), it fails with a ConflictError", async () => {
+    const w = world({ remote: local, versions: [], raceFlow: [{ id: "a", type: "t", z: 99 }] });
+    await ready(w);
+    await expect(w.svc.ensureCurrentVersion("F1", local, {}, creds, NOW)).rejects.toBeInstanceOf(ConflictError);
+  });
+  it("a packages difference triggers a re-save and prevents reusing a version with other packages; omitted packages never do", async () => {
+    const pk = { "node-red-contrib-x": "1.0.0" };
+    const w = world({ remote: local, remotePackages: {}, versions: [{ id: "V-old", createdAt: "2026-10-22T00:00:00Z", sourceCode: { flow: local, packages: {} } }] });
+    await ready(w);
+    expect(await w.svc.ensureCurrentVersion("F1", local, pk, creds, NOW)).toEqual({ versionId: "VNEW", created: true });
+    expect(puts(w)).toHaveLength(1);
+    const w2 = world({ remote: local, remotePackages: { a: "1" }, versions: [{ id: "V-old", createdAt: "2026-10-22T00:00:00Z", sourceCode: { flow: local, packages: { a: "1" } } }] });
+    await ready(w2);
+    expect(await w2.svc.ensureCurrentVersion("F1", local, undefined, creds, NOW)).toEqual({ versionId: "V-old", created: false });
+    expect(puts(w2)).toEqual([]);
+  });
 });
 
 import { ConflictError } from "../../src/local/flows";
@@ -179,13 +198,13 @@ import { flowHash } from "../../src/flow/sanitize";
 
 describe("conflict detection (baseline per flow)", () => {
   function world() {
-    const state = { remote: [{ id: "a", type: "t", z: 1 }] as any[] };
+    const state = { remote: [{ id: "a", type: "t", z: 1 }] as any[], versions: [] as any[] };
     const f = fakeFetch((c: Call) => {
       if (c.url.endsWith("/auth/login")) return { status: 200, body: { token: "T" } };
       if (c.method === "GET" && /\/flows\/F1$/.test(c.url)) return { status: 200, body: { assetItem: { sourceCode: { flow: state.remote, packages: {}, credentialIds: [] } } } };
       if (c.method === "PUT" && c.url.endsWith("/flows/F1/source")) { state.remote = (c.body as any).flow; return { status: 200, body: {} }; }
-      if (c.method === "GET" && /\/versions/.test(c.url)) return { status: 200, body: { items: [], pageCount: 1 } };
-      if (c.method === "POST" && c.url.endsWith("/versions")) return { status: 200, body: { id: "VNEW" } };
+      if (c.method === "GET" && /\/versions/.test(c.url)) return { status: 200, body: { items: state.versions, pageCount: 1 } };
+      if (c.method === "POST" && c.url.endsWith("/versions")) { state.versions = [{ id: "VNEW", createdAt: new Date().toISOString(), sourceCode: { flow: state.remote } }]; return { status: 200, body: { id: "VNEW" } }; }
       return { status: 404, body: {} };
     });
     const store = new LocalStore(dir, "sec");
@@ -245,6 +264,8 @@ describe("conflict detection (baseline per flow)", () => {
     await svc.save("F1", mine, {}, none);
     expect(puts(w)).toHaveLength(1);
     expect(info.join()).toMatch(/no baseline/);
+    expect(svc.takeNotices()).toEqual(["baseline-adopted"]);
+    expect(svc.takeNotices()).toEqual([]); // one-time
   });
   it("the baseline survives a service restart", async () => {
     const w = world(); await ready(w);

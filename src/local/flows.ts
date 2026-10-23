@@ -1,6 +1,7 @@
 import * as api from "../enebular/api";
 import type { Node } from "../enebular/api";
 import { describeError } from "../enebular/client";
+import { isDeepStrictEqual } from "node:util";
 import { flowHash, sameFlow } from "../flow/sanitize";
 import type { LocalStore } from "../store/files";
 import type { SerialQueue } from "../ops/queue";
@@ -30,7 +31,7 @@ export class FlowService {
     private readonly q: SerialQueue,
     /** Plain store for baselines.json (flowId -> hash of the remote flow as last opened/saved here; no secrets). */
     private readonly plain?: LocalStore,
-    private readonly info: (msg: string) => void = () => {},
+    private readonly warn: (msg: string) => void = () => {},
   ) {}
 
   private memo: Record<string, string> = {};
@@ -85,7 +86,8 @@ export class FlowService {
     const base = this.baseline(fid);
     if (!force) {
       if (base === undefined) {
-        this.info(`no baseline for flow ${fid}: taking the current enebular flow as the baseline`);
+        this.warn(`no baseline for flow ${fid}: the current enebular flow was taken as the baseline without a conflict check`);
+        this.notices.push("baseline-adopted");
         this.setBaseline(fid, remote.flow);
       } else if (flowHash(remote.flow) !== base) {
         if (!sameFlow(remote.flow, flows)) throw new ConflictError();
@@ -115,17 +117,21 @@ export class FlowService {
   async ensureCurrentVersion(
     fid: string,
     local: Node[],
-    packages: Record<string, string>,
+    /** The editor's packages; undefined = not provided (a packages difference then never triggers a re-save). */
+    packages: Record<string, string> | undefined,
     credsOf: (id: string) => Record<string, unknown> | undefined,
     now: Date = new Date(),
     force = false,
   ): Promise<{ versionId: string; created: boolean }> {
     const c = this.s.client();
     const pid = this.pid();
+    // The version list is read first (all pages), so the window between the remote check and the decision is short.
+    const versions = await api.listAllVersions(c, pid, fid);
     const remote = await api.getFlow(c, pid, fid);
-    if (!sameFlow(remote.flow, local)) {
+    const pkgSame = (other: unknown) => packages === undefined || isDeepStrictEqual(other ?? {}, packages);
+    if (!sameFlow(remote.flow, local) || !pkgSame(remote.packages)) {
       try {
-        await this.saveNow(fid, local, packages, credsOf, force, remote);
+        await this.saveNow(fid, local, packages ?? remote.packages ?? {}, credsOf, force, remote);
       } catch (e) {
         if (e instanceof ConflictError) throw e;
         throw new Error(`could not save the flow to enebular: ${describeError(e)}`);
@@ -134,15 +140,25 @@ export class FlowService {
       this.setBaseline(fid, remote.flow);
       this.syncCreds(fid, local, credsOf);
     }
-    const versions = await api.listAllVersions(c, pid, fid);
     const rank = (v: api.VersionItem) => [Date.parse(String(v.createdAt ?? "")) || 0, Number(v.version) || 0];
     const newest = [...versions].sort((a, b) => rank(b)[0] - rank(a)[0] || rank(b)[1] - rank(a)[1])[0];
-    if (newest && Array.isArray(newest.sourceCode?.flow) && sameFlow(newest.sourceCode!.flow as Node[], local)) {
+    if (newest && Array.isArray(newest.sourceCode?.flow) && sameFlow(newest.sourceCode!.flow as Node[], local) && pkgSame(newest.sourceCode?.packages)) {
       return { versionId: newest.id, created: false };
     }
     const r = await api.createVersion(c, pid, fid, versionTitle(now), VERSION_DESCRIPTION);
+    // Someone may have saved between our check and the version snapshot: the new version must be what we meant to deploy.
+    const made = await api.getVersion(c, pid, fid, r.id);
+    if (!sameFlow(made.flow, local)) throw new ConflictError();
     return { versionId: r.id, created: true };
   }
+
+  /** One-time notices for the sidebar (e.g. a baseline was adopted without a check). */
+  takeNotices(): string[] {
+    const n = this.notices;
+    this.notices = [];
+    return n;
+  }
+  private notices: string[] = [];
 
   listVersions(fid: string) {
     return api.listVersions(this.s.client(), this.pid(), fid);

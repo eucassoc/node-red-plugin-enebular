@@ -170,6 +170,17 @@ describe("DeployService", () => {
     expect((await settle(t.svc, t.svc.start("F1", "V1", ["A"]))).perAgent.A.cred).toBe("none");
     expect(t.f.calls.filter((c) => c.method === "PUT").length).toBe(putsAfter);
   });
+  it("handed-off records of agents that no longer exist are pruned (per flow)", async () => {
+    const t = setup((_a, n) => deps(dep(n < 2 ? "deploying" : "deployed")));
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    await settle(t.svc, t.svc.start("F1", "V1", ["A", "B"]));
+    expect(t.plain.readJson("handed-off.json")).toEqual({ F1: { A: true, B: true } });
+    (t.svc as any).handoff.pruneAgents("F1", new Set(["B"]));
+    expect(t.plain.readJson("handed-off.json")).toEqual({ F1: { B: true } });
+    (t.svc as any).handoff.pruneAgents("F1", new Set([]));
+    expect(t.plain.readJson("handed-off.json")).toEqual({});
+  });
   it("deploy-current: prepare runs first (state preparing) and its version is deployed", async () => {
     const t = setup((_a, n) => deps(dep(n < 2 ? "deploying" : "deployed", "VN")));
     await t.session.login("a@b.c", "pw");

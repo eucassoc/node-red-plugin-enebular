@@ -195,6 +195,15 @@ export class Handoff {
     const m = this.handedOff();
     return Object.prototype.hasOwnProperty.call(m, flowId) && Object.prototype.hasOwnProperty.call(m[flowId], agentId);
   }
+  /** Drops handed-off records of agents that no longer exist, for one flow (pass the complete agent list of its project). */
+  pruneAgents(flowId: string, agentIds: Set<string>): void {
+    const m = this.handedOff();
+    if (!Object.prototype.hasOwnProperty.call(m, flowId)) return;
+    const kept = Object.fromEntries(Object.entries(m[flowId]).filter(([a]) => agentIds.has(a))) as Record<string, true>;
+    if (Object.keys(kept).length === Object.keys(m[flowId]).length) return;
+    if (Object.keys(kept).length) m[flowId] = kept; else delete m[flowId];
+    if (this.plain) this.plain.writeJson(HANDED_OFF_FILE, m);
+  }
   private markHandedOff(flowId: string, agentId: string, on: boolean): void {
     const m = this.handedOff();
     const cur = Object.prototype.hasOwnProperty.call(m, flowId) ? { ...m[flowId] } : {};

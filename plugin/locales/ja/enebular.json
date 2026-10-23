@@ -38,6 +38,18 @@
     "titleRequired": "タイトルは必須です",
     "selectAgent": "エージェントを 1 つ以上選択してください"
   },
+  "loading": {
+    "status": "読み込み中...",
+    "login": "ログイン中...",
+    "loggingOut": "ログアウト中...",
+    "switching": "プロジェクトを切り替え中...",
+    "opening": "フローを開いています...",
+    "restoring": "フローを復元中...",
+    "projects": "プロジェクトを読み込み中...",
+    "flows": "フローを読み込み中...",
+    "agents": "エージェントを読み込み中...",
+    "versions": "バージョンを読み込み中..."
+  },
   "account": {
     "heading": "アカウント",
     "logout": "ログアウト",

@@ -38,6 +38,18 @@
     "titleRequired": "Title is required",
     "selectAgent": "Select at least one agent"
   },
+  "loading": {
+    "status": "Loading...",
+    "login": "Logging in...",
+    "loggingOut": "Logging out...",
+    "switching": "Switching project...",
+    "opening": "Opening flow...",
+    "restoring": "Restoring flows...",
+    "projects": "Loading projects...",
+    "flows": "Loading flows...",
+    "agents": "Loading agents...",
+    "versions": "Loading versions..."
+  },
   "account": {
     "heading": "Account",
     "logout": "log out",

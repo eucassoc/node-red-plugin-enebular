@@ -1,11 +1,12 @@
 // Fake enebular server for manual testing of the editor sidebar. In-memory, no dependencies.
-// Usage: node scripts/fake-enebular.mjs   (FAKE_PORT, default 8099)
+// Usage: node scripts/fake-enebular.mjs   (FAKE_PORT, default 8099; FAKE_DELAY_MS delays every response so loading states are visible)
 import http from "node:http";
 import {
   createDecipheriv, createHash, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes,
 } from "node:crypto";
 
 const PORT = Number(process.env.FAKE_PORT || 8099);
+const DELAY_MS = Number(process.env.FAKE_DELAY_MS || 0);
 const PID = "p1";
 const log = (...a) => console.log("[fake-enebular]", ...a);
 
@@ -87,6 +88,7 @@ const readBody = (req) => new Promise((r) => { const c = []; req.on("data", (d) 
 
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, `http://127.0.0.1:${PORT}`);
+  if (DELAY_MS > 0) await new Promise((r) => setTimeout(r, DELAY_MS));
   const raw = await readBody(req);
   let body;
   try { body = raw.length && /json/.test(req.headers["content-type"] || "") ? JSON.parse(raw.toString("utf8")) : undefined; } catch { return json(res, 400, { message: "bad json" }); }

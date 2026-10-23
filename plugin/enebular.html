@@ -18,6 +18,15 @@
 .enb-busy.on { display: inline; }
 /* Node-RED upper-cases every sidebar banner label; the brand name is always lower case, so undo that for this tab only. */
 .red-ui-sidebar-banner:has(.enb-tab-icon) .red-ui-sidebar-banner-label { text-transform: none; }
+.enb-spin { display: inline-block; width: 11px; height: 11px; box-sizing: border-box; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; vertical-align: -2px; animation: enb-spin .8s linear infinite; }
+@keyframes enb-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .enb-spin { animation: none; border-right-color: currentColor; opacity: .6; } }
+.enb-loading { color: #0d6efd; font-size: 11px; font-weight: normal; display: inline-flex; align-items: center; gap: 5px; }
+.enb-host { position: relative; height: 100%; }
+.enb-overlay { display: none; position: absolute; inset: 0; z-index: 5; align-items: center; justify-content: center; flex-direction: column; gap: 8px; font-size: 13px; }
+.enb-overlay.on { display: flex; }
+.enb-overlay::before { content: ""; position: absolute; inset: 0; background: var(--red-ui-primary-background, #fff); opacity: .75; z-index: -1; }
+.enb-overlay .enb-spin { width: 22px; height: 22px; border-width: 3px; }
 .enb-toggle { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; user-select: none; }
 .enb-toggle i { width: 10px; text-align: center; }
 .enb-dlg table { width: 100%; border-collapse: collapse; }
@@ -137,7 +146,7 @@
   }
 
   // ---------- state ----------
-  var S = { status: null, projects: [], flows: [], versions: [], versionsLoaded: false, agents: [], error: {} };
+  var S = { loading: {}, req: {}, draft: { email: "", password: "" }, listsKey: null, status: null, projects: [], flows: [], versions: [], versionsLoaded: false, agents: [], error: {} };
   // The Versions section is collapsed by default; the choice is remembered for this browser session only.
   var VERSIONS_OPEN_KEY = "enebular.versionsOpen";
   function versionsOpen() {
@@ -148,7 +157,15 @@
   }
   var versionsOpenFallback = false; // used when sessionStorage is unavailable
   function isVersionsOpen() { return versionsOpen() || versionsOpenFallback; }
-  var root;
+  var root, host, overlay;
+  /** Full-panel feedback for login / open / switch: shows the message over the (kept) content and blocks clicks. */
+  function setOverlay(text) {
+    if (!overlay) return;
+    overlay.empty();
+    if (text) { overlay.append(el("span", "enb-spin")).append(el("div", "", text)).attr("aria-busy", "true"); overlay.addClass("on"); }
+    else { overlay.removeClass("on").removeAttr("aria-busy"); }
+  }
+  function loadingLine(text) { return el("span", "enb-loading").attr({ role: "status" }).append(el("span", "enb-spin")).append(el("span", "", text)); }
 
   // ---------- packages ----------
   /** module -> version for every non-core node type in the workspace. Core nodes report module "node-red". */
@@ -193,48 +210,95 @@
   }
 
   // ---------- refresh ----------
-  function loadStatus() {
-    return api("GET", "status").done(function (s) { S.status = s; S.error.status = null; })
-      .fail(function (x) { S.status = null; S.error.status = errMsg(x); });
+  /**
+   * One request per data piece. The panel is never emptied while it runs: the previous data stays on screen,
+   * S.loading[key] drives the per-section spinner, and a newer request for the same key supersedes an older one.
+   */
+  function load(key, path, onOk, onFail) {
+    var id = (S.req[key] = (S.req[key] || 0) + 1);
+    S.loading[key] = true;
+    var rq = api("GET", path).done(function (r) {
+      if (S.req[key] !== id) return;
+      onOk(r); S.error[key] = null;
+    }).fail(function (x) {
+      if (S.req[key] !== id) return;
+      if (onFail) onFail();
+      S.error[key] = errMsg(x);
+    }).always(function () {
+      if (S.req[key] === id) { S.loading[key] = false; render(); }
+    });
+    return rq;
   }
+  function loadStatus() {
+    return load("status", "status", function (s) { S.status = s; }, function () { S.status = null; });
+  }
+  function loadProjects() { return load("projects", "projects", function (r) { S.projects = items(r); }); }
+  function loadFlows() { return load("flows", "flows", function (r) { S.flows = items(r); }); }
+  function loadAgents() { return load("agents", "agents", function (r) { S.agents = Array.isArray(r) ? r : []; }); }
+  function loadVersions() { return load("versions", "versions", function (r) { S.versions = items(r); S.versionsLoaded = true; }); }
   function loadLists() {
     var st = S.status;
-    var jobs = [];
-    S.projects = []; S.flows = []; S.versions = []; S.versionsLoaded = false; S.agents = [];
-    if (!st || !st.loggedIn) return $.Deferred().resolve().promise();
-    jobs.push(api("GET", "projects").done(function (r) { S.projects = items(r); S.error.projects = null; }).fail(function (x) { S.error.projects = errMsg(x); }));
-    if (st.projectId) {
-      jobs.push(api("GET", "flows").done(function (r) { S.flows = items(r); S.error.flows = null; }).fail(function (x) { S.error.flows = errMsg(x); }));
-      jobs.push(api("GET", "agents").done(function (r) { S.agents = Array.isArray(r) ? r : []; S.error.agents = null; }).fail(function (x) { S.error.agents = errMsg(x); }));
-      // The version list is only fetched while the Versions section is expanded.
-      if (st.openFlow && isVersionsOpen()) jobs.push(loadVersions());
+    var key = st && st.loggedIn ? (st.projectId || "") + "|" + (st.openFlow ? st.openFlow.id : "") : null;
+    if (key !== S.listsKey) { // another project / flow / session: drop the data of the old one
+      S.projects = []; S.flows = []; S.versions = []; S.versionsLoaded = false; S.agents = [];
+      ["projects", "flows", "agents", "versions"].forEach(function (k) { S.req[k] = (S.req[k] || 0) + 1; S.loading[k] = false; S.error[k] = null; });
+      S.listsKey = key;
     }
-    return $.when.apply($, jobs.map(function (j) { var d = $.Deferred(); j.always(function () { d.resolve(); }); return d.promise(); }));
+    if (!st || !st.loggedIn) return;
+    loadProjects();
+    if (st.projectId) {
+      loadFlows();
+      loadAgents();
+      // The version list is only fetched while the Versions section is expanded.
+      if (st.openFlow && isVersionsOpen()) loadVersions();
+    }
   }
-  function loadVersions() {
-    return api("GET", "versions").done(function (r) { S.versions = items(r); S.versionsLoaded = true; S.error.versions = null; })
-      .fail(function (x) { S.error.versions = errMsg(x); });
-  }
-  function renderIfRoot() { if (root && S.status) render(); }
   function refresh() {
-    return loadStatus().always(function () { loadLists().always(render); });
+    var rq = loadStatus();
+    rq.always(function () { loadLists(); render(); });
+    render(); // immediately: keep the current content and show the spinners
+    return rq;
+  }
+  /** Runs a mutating request behind the full-panel overlay; the overlay stays until `after` settles. */
+  function withOverlay(text, request, after) {
+    setOverlay(text);
+    return request().always(function () {
+      var rq = after ? after() : null;
+      if (rq && rq.always) rq.always(function () { setOverlay(null); }); else setOverlay(null);
+    });
   }
 
   // ---------- render ----------
-  function section(title, headExtra) {
+  function section(title, headExtra, loadKey, loadText) {
     var s = el("div", "enb-sec");
     var h = el("h4").append(el("span", "", title));
+    if (loadKey && S.loading[loadKey]) h.append(loadingLine(loadText));
     if (headExtra) h.append(headExtra);
     s.append(h);
     return s;
   }
   function errLine(msg) { return msg ? el("div", "enb-err", msg) : $(); }
+  /** Inline section error with a retry that reloads just that section. */
+  function errRetry(key, fn) {
+    if (!S.error[key]) return $();
+    return el("div", "enb-row").append(el("span", "enb-err enb-grow", S.error[key])).append(btn(t("common.retry"), "", fn));
+  }
 
   function render() {
     if (!root) return;
-    root.empty();
+    var top = root.scrollTop();
+    var frag = $("<div>"); // built off-screen and swapped in one go: the panel is never visibly empty
+    var prev = root;
+    root = frag;
+    try { renderInto(); } finally { root = prev; }
+    root.empty().append(frag.children());
+    root.scrollTop(top);
+    updateBusy();
+  }
+  function renderInto() {
     var st = S.status;
     if (!st) {
+      if (S.loading.status) { root.append(el("div", "enb-row").append(loadingLine(t("loading.status")))); return; }
       root.append(errLine(S.error.status || t("err.statusUnavailable")));
       root.append(btn(t("common.retry"), "", refresh));
       return;
@@ -242,47 +306,53 @@
     if (st.plaintext) {
       root.append(el("div", "enb-warn", t("account.warnPlaintext")));
     }
-    var head = el("div", "enb-row").append(el("span", "enb-grow").append(el("span", "enb-busy", t("common.busy")))).append(btn(t("common.refresh"), "", refresh));
+    var head = el("div", "enb-row").append(el("span", "enb-grow").append(el("span", "enb-busy", t("common.busy")))).append(btn(t("common.refresh"), "enb-guard", refresh));
+    if (S.loading.status) head.find(".enb-grow").append(loadingLine(t("loading.status")));
     root.append(head);
 
     if (!st.loggedIn) return renderLogin();
 
     // account + project
     var acct = section(t("account.heading"), btn(t("account.logout"), "enb-guard", function () {
-      api("POST", "logout", {}).always(refresh);
+      withOverlay(t("loading.loggingOut"), function () { return api("POST", "logout", {}); }, refresh);
     }));
     acct.append(el("div", "", st.email || ""));
     root.append(acct);
 
-    var psec = section(t("project.heading"));
-    var sel = el("select");
+    var psec = section(t("project.heading"), null, "projects", t("loading.projects"));
+    var sel = el("select").addClass("enb-guard");
     sel.append(el("option", "", t("project.select")).val(""));
     S.projects.forEach(function (p) { sel.append(el("option", "", titleOf(p)).val(p.id)); });
     sel.val(st.projectId || "");
     sel.on("change", function () {
       if (!sel.val()) return;
-      api("POST", "project", { projectId: sel.val() }).always(refresh);
+      withOverlay(t("loading.switching"), function () { return api("POST", "project", { projectId: sel.val() }); }, refresh);
     });
-    psec.append(sel).append(errLine(S.error.projects));
+    psec.append(sel).append(errRetry("projects", loadProjects));
     root.append(psec);
     if (!st.projectId) return;
 
     renderFlows();
     if (st.openFlow) renderVersions();
     renderAgents();
-    updateBusy();
   }
 
   function renderLogin() {
     var sec = section(t("login.heading"));
-    var email = el("input").attr({ type: "email", placeholder: t("login.email"), autocomplete: "username" });
-    var pw = el("input").attr({ type: "password", placeholder: t("login.password"), autocomplete: "current-password" });
+    var email = el("input").attr({ type: "email", placeholder: t("login.email"), autocomplete: "username" }).val(S.draft.email);
+    var pw = el("input").attr({ type: "password", placeholder: t("login.password"), autocomplete: "current-password" }).val(S.draft.password);
+    email.on("input", function () { S.draft.email = email.val(); });
+    pw.on("input", function () { S.draft.password = pw.val(); });
     var msg = el("div");
     function go() {
+      if (isBusy()) return;
       msg.empty();
-      api("POST", "login", { email: email.val(), password: pw.val() })
-        .done(function () { pw.val(""); refresh(); })
-        .fail(function (x) { msg.append(errLine(t("login.failed", { error: errMsg(x) }))); });
+      var failed = false;
+      withOverlay(t("loading.login"), function () {
+        return api("POST", "login", { email: email.val(), password: pw.val() })
+          .done(function () { S.draft.password = ""; pw.val(""); })
+          .fail(function (x) { failed = true; msg.append(errLine(t("login.failed", { error: errMsg(x) }))); });
+      }, function () { return failed ? null : refresh(); });
     }
     pw.on("keydown", function (e) { if (e.key === "Enter") go(); });
     sec.append(el("div", "enb-row").append(email)).append(el("div", "enb-row").append(pw))
@@ -292,7 +362,7 @@
 
   function renderFlows() {
     var st = S.status;
-    var sec = section(t("flows.heading"));
+    var sec = section(t("flows.heading"), null, "flows", t("loading.flows"));
     if (st.openFlow) {
       sec.append(el("div", "enb-row").append(badge(t("common.open"), "good")).append(el("span", "enb-grow", st.openFlow.title)));
     } else {
@@ -308,26 +378,29 @@
       sec.append(el("div", "enb-row").append(el("span", "enb-grow enb-sub", t("flows.backupNote")))
         .append(btn(t("flows.restore"), "enb-guard", restoreBackup)));
     }
-    sec.append(errLine(S.error.flows));
+    sec.append(errRetry("flows", loadFlows));
     root.append(sec);
   }
 
   function restoreBackup() {
     var msg = RED.nodes.dirty() ? t("flows.restoreConfirmDirty") : t("flows.restoreConfirm");
     confirmDlg(t("flows.restoreTitle"), msg, t("flows.restoreButton"), function () {
+      // On success the page reloads: the overlay stays up until then.
+      setOverlay(t("loading.restoring"));
       api("POST", "restore-backup", {}).done(function () { location.reload(); })
-        .fail(function (x) { RED.notify(t("flows.restoreFailed", { error: esc(errMsg(x)) }), "error"); });
+        .fail(function (x) { setOverlay(null); RED.notify(t("flows.restoreFailed", { error: esc(errMsg(x)) }), "error"); });
     });
   }
 
   function openFlow(f) {
     function go() {
+      setOverlay(t("loading.opening")); // stays up until the reload below
       api("POST", "open", { flowId: f.id, title: titleOf(f) }).done(function (r) {
         try {
           if (r && r.warnings && r.warnings.length) sessionStorage.setItem("enebular.warnings", JSON.stringify(r.warnings));
         } catch (e) { /* storage unavailable */ }
         location.reload();
-      }).fail(function (x) { RED.notify(t("flows.openFailed", { error: esc(errMsg(x)) }), "error"); });
+      }).fail(function (x) { setOverlay(null); RED.notify(t("flows.openFailed", { error: esc(errMsg(x)) }), "error"); });
     }
     if (RED.nodes.dirty()) {
       confirmDlg(t("flows.openTitle"), t("flows.openDirty", { title: titleOf(f) }), t("flows.openAnyway"), go);
@@ -345,18 +418,19 @@
       var next = !isVersionsOpen();
       versionsOpenFallback = next;
       setVersionsOpen(next);
-      if (next && !S.versionsLoaded) { render(); loadVersions().always(render); } else render();
+      if (next && !S.versionsLoaded) loadVersions(); // renders (spinner) now and again when it resolves
+      render();
     }
     toggle.on("click", flip).on("keydown", function (e) {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); flip(); }
     });
     var sec = el("div", "enb-sec");
     var h = el("h4").append(toggle);
+    if (S.loading.versions) h.append(loadingLine(t("loading.versions")));
     if (open) h.append(btn(t("common.create"), "enb-guard", createVersionDialog));
     sec.append(h);
     if (!open) { root.append(sec); return; }
-    if (!S.versionsLoaded && !S.error.versions) sec.append(el("div", "enb-sub", t("common.loading")));
-    S.versions.forEach(function (v) {
+        S.versions.forEach(function (v) {
       var row = el("div", "enb-row");
       var info = el("span", "enb-grow").append(el("div", "", titleOf(v)));
       var sub = [v.comment || v.description, v.createdAt].filter(Boolean).join(" - ");
@@ -364,8 +438,8 @@
       row.append(info).append(btn(t("common.view"), "", function () { viewVersion(v); }));
       sec.append(row);
     });
-    if (S.versionsLoaded && !S.versions.length && !S.error.versions) sec.append(el("div", "enb-sub", t("versions.none")));
-    sec.append(errLine(S.error.versions));
+    if (S.versionsLoaded && !S.versions.length && !S.error.versions && !S.loading.versions) sec.append(el("div", "enb-sub", t("versions.none")));
+    sec.append(errRetry("versions", loadVersions));
     root.append(sec);
   }
 
@@ -406,7 +480,7 @@
 
   function renderAgents() {
     var st = S.status;
-    var sec = section(t("agents.heading"), btn(t("common.deploy"), "primary enb-guard", deployDialog));
+    var sec = section(t("agents.heading"), btn(t("common.deploy"), "primary enb-guard", deployDialog), "agents", t("loading.agents"));
     S.agents.forEach(function (a) {
       var row = el("div", "enb-row");
       var info = el("span", "enb-grow").append(el("div", "", a.title || a.identifier || a.id));
@@ -425,8 +499,8 @@
       if (!a.hasPlugin) row.append(btn(t("common.install"), "enb-guard", function () { installDialog(a); }));
       sec.append(row);
     });
-    if (!S.agents.length && !S.error.agents) sec.append(el("div", "enb-sub", t("agents.none")));
-    sec.append(errLine(S.error.agents));
+    if (!S.agents.length && !S.error.agents && !S.loading.agents) sec.append(el("div", "enb-sub", t("agents.none")));
+    sec.append(errRetry("agents", loadAgents));
     root.append(sec);
   }
 
@@ -495,7 +569,7 @@
     if (!S.versionsLoaded) {
       loadVersions().always(function () {
         if (!S.versionsLoaded) { RED.notify(esc(S.error.versions || t("err.unreachable")), "error"); return; }
-        renderIfRoot(); deployDialog();
+        deployDialog();
       });
       return;
     }
@@ -650,12 +724,14 @@
     type: "enebular-sidebar",
     onadd: function () {
       root = el("div", "enb-root");
+      overlay = el("div", "enb-overlay").attr("role", "status");
+      host = el("div", "enb-host").append(root).append(overlay);
       RED.sidebar.addTab({
         id: "enebular",
         label: t("tab.name"),
         name: t("tab.name"),
         iconClass: "fa fa-cloud enb-tab-icon", // the class scopes the lower-case banner CSS to this tab
-        content: root,
+        content: host,
         onchange: function () { if (!isBusy()) refresh(); }
       });
       RED.events.on("deploy", onDeploy);
@@ -666,7 +742,7 @@
           JSON.parse(w).forEach(function (m) { RED.notify(t("notice.warning", { message: esc(m) }), "warning"); });
         }
       } catch (e) { /* ignore */ }
-      refresh();
+      refresh(); // renders at once: a loading line first, then the sections as their requests resolve
     }
   });
 })();

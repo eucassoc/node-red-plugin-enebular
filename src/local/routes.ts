@@ -18,12 +18,24 @@ type Request = { method: string; path: string; body?: unknown; headers: http.Inc
 type Response = { headersSent: boolean; status(n: number): Response; json(v: unknown): void };
 
 class BadRequest extends Error {}
+class AdminTimeout extends Error {
+  constructor() {
+    super("local admin API timeout");
+  }
+}
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const str = (v: unknown, what: string): string => {
   if (typeof v !== "string" || v === "") throw new BadRequest(`${what} is required`);
   return v;
 };
+
+const ID = /^[A-Za-z0-9_-]+$/;
+const id = (v: unknown, what: string): string => {
+  if (typeof v !== "string" || !ID.test(v)) throw new BadRequest(`invalid ${what}`);
+  return v;
+};
+const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
 
 function tryGet(RED: RED, key: string): unknown {
   try {
@@ -47,7 +59,9 @@ function adminBase(RED: RED): URL {
   let root = String(s.httpAdminRoot ?? "/");
   root = "/" + root.replace(/^\/+|\/+$/g, "");
   if (root !== "/") root += "/";
-  return new URL(`${s.https ? "https" : "http"}://127.0.0.1:${s.uiPort}${root}`);
+  const h = typeof s.uiHost === "string" ? s.uiHost : "";
+  const host = ["", "0.0.0.0", "::"].includes(h) ? "127.0.0.1" : h.includes(":") && !h.startsWith("[") ? `[${h}]` : h;
+  return new URL(`${s.https ? "https" : "http"}://${host}:${s.uiPort}${root}`);
 }
 
 /** Calls the local Node-RED admin API (127.0.0.1 only), forwarding the caller's Authorization. */
@@ -63,14 +77,14 @@ function adminCall(base: URL, path: string, method: string, authz: string | unde
   return new Promise((resolve, reject) => {
     const req = mod.request(
       url,
-      { method, headers: h, ...(url.protocol === "https:" ? { agent: new https.Agent({ rejectUnauthorized: false }) } : {}) },
+      { method, headers: h, signal: AbortSignal.timeout(30_000), ...(url.protocol === "https:" && LOOPBACK.has(url.hostname.replace(/^\[|\]$/g, "")) ? { agent: new https.Agent({ rejectUnauthorized: false }) } : {}) },
       (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (c) => chunks.push(c));
         res.on("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }));
       },
     );
-    req.on("error", reject);
+    req.on("error", (e) => reject(e.name === "AbortError" || (e as NodeJS.ErrnoException).code === "ABORT_ERR" ? new AdminTimeout() : e));
     req.end(body);
   });
 }
@@ -124,7 +138,11 @@ export function registerRoutes(RED: RED): void {
         if (res.headersSent) return;
         const msg = e instanceof Error ? e.message : String(e);
         if (e instanceof BadRequest) res.status(400).json({ error: msg });
-        else if (e instanceof EnebularHttpError) res.status(502).json({ error: msg, status: e.status });
+        else if (e instanceof EnebularHttpError) {
+          const m = `enebular ${e.method} ${e.path} failed with ${e.status}`;
+          RED.log.warn(`[enebular] ${m}`);
+          res.status(502).json({ error: m, status: e.status });
+        } else if (e instanceof AdminTimeout) res.status(502).json({ error: msg });
         else if (e instanceof EnebularAuthError) res.status(502).json({ error: msg });
         else if (/^(invalid |not logged in|no enebular project|enebular flow differs)/.test(msg)) res.status(400).json({ error: msg });
         else {
@@ -168,7 +186,7 @@ export function registerRoutes(RED: RED): void {
   });
   get("/projects", () => api.listProjects(c().session.client()));
   post("/project", (req) => {
-    c().session.setProject(str(body(req).projectId, "projectId"));
+    c().session.setProject(id(body(req).projectId, "projectId"));
     return { ok: true };
   });
   get("/flows", () => {
@@ -181,16 +199,16 @@ export function registerRoutes(RED: RED): void {
   post("/open", (req) => {
     const x = c();
     const b = body(req);
-    const flowId = str(b.flowId, "flowId");
+    const flowId = id(b.flowId, "flowId");
     const authz = req.headers.authorization;
     const base = adminBase(RED);
     return x.queue.run(async () => {
-      // (1) back up the current flows
+      // (1) fetch the enebular flow first, so a failure leaves no backup behind
+      const { flows, warnings } = await x.flows.openPayload(flowId);
+      // (2) back up the current flows
       const cur = await adminCall(base, "flows", "GET", authz, { "Node-RED-API-Version": "v1" });
       if (cur.status !== 200) throw new Error(`could not read current flows (HTTP ${cur.status})`);
       x.store.writeJson(`backups/${new Date().toISOString().replace(/:/g, "-")}.json`, JSON.parse(cur.text));
-      // (2) fetch the enebular flow with local credentials merged in
-      const { flows, warnings } = await x.flows.openPayload(flowId);
       let title = typeof b.title === "string" && b.title ? b.title : "";
       if (!title) {
         try {
@@ -227,7 +245,7 @@ export function registerRoutes(RED: RED): void {
   });
   get("/versions/:vid", (req) => {
     const x = c();
-    return x.flows.getVersion(openFlowId(x), String(req.params.vid));
+    return x.flows.getVersion(openFlowId(x), id(req.params.vid, "versionId"));
   });
   post("/versions", (req) => {
     const x = c();
@@ -251,7 +269,7 @@ export function registerRoutes(RED: RED): void {
 
   post("/agents/:aid/overrides/fields", (req) => {
     const x = c();
-    const aid = String(req.params.aid);
+    const aid = id(req.params.aid, "agentId");
     const b = body(req);
     if (!Array.isArray(b.nodes)) throw new BadRequest("nodes must be an array");
     const cur = x.vault.getOverride(openFlowId(x), aid);
@@ -277,8 +295,24 @@ export function registerRoutes(RED: RED): void {
   put("/agents/:aid/overrides", (req) => {
     const x = c();
     const b = body(req);
-    if (!isObj(b.values) || !Object.values(b.values).every(isObj)) throw new BadRequest("values must be {nodeId: {field: value}}");
-    x.vault.setOverride(openFlowId(x), String(req.params.aid), b.values as Creds);
+    const fid = openFlowId(x);
+    const aid = id(req.params.aid, "agentId");
+    if (!isObj(b.values)) throw new BadRequest("values must be {nodeId: {field: string|null}}");
+    const merged: Creds = {};
+    const cur = x.vault.getOverride(fid, aid);
+    for (const [n, f] of Object.entries(cur)) merged[n] = { ...f };
+    for (const [n, f] of Object.entries(b.values)) {
+      if (!isObj(f) || !Object.values(f).every((v) => v === null || typeof v === "string")) throw new BadRequest("values must be {nodeId: {field: string|null}}");
+      if (n === "__proto__" || n === "constructor" || n === "prototype") throw new BadRequest("invalid node id");
+      const node = (merged[n] ??= {});
+      for (const [k, v] of Object.entries(f)) {
+        if (k === "__proto__" || k === "constructor" || k === "prototype") throw new BadRequest("invalid field name");
+        if (v === null || v === "") delete node[k];
+        else node[k] = v;
+      }
+      if (Object.keys(node).length === 0) delete merged[n];
+    }
+    x.vault.setOverride(fid, aid, merged);
     return { ok: true };
   });
 
@@ -286,7 +320,8 @@ export function registerRoutes(RED: RED): void {
     const x = c();
     const b = body(req);
     if (!Array.isArray(b.agentIds) || b.agentIds.length === 0) throw new BadRequest("agentIds must be a non-empty array");
-    return { jobId: x.deploy.start(openFlowId(x), str(b.versionId, "versionId"), b.agentIds as string[]) };
+    for (const a of b.agentIds) id(a, "agentId");
+    return { jobId: x.deploy.start(openFlowId(x), id(b.versionId, "versionId"), b.agentIds as string[]) };
   });
   get("/jobs/:id", (req, res) => {
     const x = c();
@@ -298,5 +333,5 @@ export function registerRoutes(RED: RED): void {
     }
     return j;
   });
-  post("/agents/:aid/install", (req) => ({ jobId: c().install.start(String(req.params.aid)) }));
+  post("/agents/:aid/install", (req) => ({ jobId: c().install.start(id(req.params.aid, "agentId")) }));
 }

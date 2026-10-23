@@ -16,15 +16,17 @@ const FLOW = [
   { id: "m1", type: "mqtt in", z: "t1", topic: "x", broker: "b1", x: 1, y: 1, wires: [[]] },
 ];
 
-type Fake = { url: string; puts: any[]; close: () => Promise<void> };
+type Fake = { url: string; puts: any[]; reqs: string[]; close: () => Promise<void> };
 async function fakeEnebular(): Promise<Fake> {
   const puts: any[] = [];
+  const reqs: string[] = [];
   const srv: Server = createServer((req, res) => {
     let b = "";
     req.on("data", (d) => (b += d));
     req.on("end", () => {
       const send = (s: number, o: unknown) => { res.writeHead(s, { "content-type": "application/json" }); res.end(JSON.stringify(o)); };
       const u = req.url ?? "";
+      reqs.push(`${req.method} ${u}`);
       if (u.endsWith("/auth/login")) return send(200, { token: "TOK" });
       if (req.method === "GET" && u === "/projects/P1/flows/F1") {
         return send(200, { assetItem: { sourceCode: { flow: FLOW, packages: {}, credentialIds: [] } } });
@@ -36,7 +38,7 @@ async function fakeEnebular(): Promise<Fake> {
   });
   await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
   const port = (srv.address() as { port: number }).port;
-  return { url: `http://127.0.0.1:${port}`, puts, close: () => new Promise((r) => { srv.close(() => r()); srv.closeAllConnections?.(); }) };
+  return { url: `http://127.0.0.1:${port}`, puts, reqs, close: () => new Promise((r) => { srv.close(() => r()); srv.closeAllConnections?.(); }) };
 }
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -135,7 +137,8 @@ describe("local role", () => {
   it("save strips credentials", async () => {
     const h = await boot();
     await loggedInAndOpened(h);
-    const flows = (await h.call("GET", "/flows")).json;
+    const flows = ((await h.call("GET", "/flows")).json as any[]).map((n) => (n.id === "b1" ? { ...n, credentials: { user: "u", password: "s3cret-pw" } } : n));
+    expect(JSON.stringify(flows)).toContain("s3cret-pw");
     const r = await h.call("POST", "/enebular/save", { flows, packages: { "node-red-x": "1.0.0" } });
     expect(r.status).toBe(200);
     expect(h.fake.puts).toHaveLength(1);
@@ -152,6 +155,48 @@ describe("local role", () => {
       expect((await h.call(m, p, m === "POST" ? {} : undefined, false)).status, `${m} ${p}`).toBe(401);
     }
     expect((await h.call("GET", "/enebular/status")).status).toBe(200);
+  }, 90_000);
+
+  it("override PUT merges per field; null/empty clears", async () => {
+    const h = await boot();
+    await loggedInAndOpened(h);
+    const vault = new Vault(new LocalStore(h.userDir, SECRET));
+    vault.setOverride("F1", "A1", { b1: { user: "u0", password: "pw0" } });
+    expect((await h.call("PUT", "/enebular/agents/A1/overrides", { values: { b1: { user: "x" } } })).status).toBe(200);
+    expect(vault.getOverride("F1", "A1")).toEqual({ b1: { user: "x", password: "pw0" } });
+    expect((await h.call("PUT", "/enebular/agents/A1/overrides", { values: { b1: { password: null } } })).status).toBe(200);
+    expect(vault.getOverride("F1", "A1")).toEqual({ b1: { user: "x" } });
+    await h.call("PUT", "/enebular/agents/A1/overrides", { values: { b1: { user: "" } } });
+    expect(vault.getOverride("F1", "A1")).toEqual({});
+    const bad = await h.call("PUT", "/enebular/agents/A1/overrides", { values: { b1: { user: 5 } } });
+    expect(bad.status).toBe(400);
+    const f = await h.call("POST", "/enebular/agents/A1/overrides/fields", { nodes: [{ id: "b1", type: "mqtt-broker", name: "br", defs: { user: { type: "text" }, password: { type: "password" } } }] });
+    expect(f.status).toBe(200);
+    expect(f.text).not.toContain("x\"");
+  }, 90_000);
+
+  it("invalid ids are rejected with 400 and no enebular call", async () => {
+    const h = await boot();
+    await loggedInAndOpened(h);
+    const n = h.fake.reqs.length;
+    expect((await h.call("GET", "/enebular/versions/..%2Fx")).status).toBe(400);
+    expect((await h.call("POST", "/enebular/open", { flowId: "../x" })).status).toBe(400);
+    expect((await h.call("POST", "/enebular/project", { projectId: "a/b" })).status).toBe(400);
+    expect((await h.call("POST", "/enebular/deploy", { versionId: "v1", agentIds: ["ok", "../x"] })).status).toBe(400);
+    expect((await h.call("POST", "/enebular/deploy", { versionId: "v1", agentIds: [1] })).status).toBe(400);
+    expect((await h.call("POST", "/enebular/agents/..%2Fx/install")).status).toBe(400);
+    expect((await h.call("PUT", "/enebular/agents/..%2Fx/overrides", { values: {} })).status).toBe(400);
+    expect(h.fake.reqs.length).toBe(n);
+  }, 90_000);
+
+  it("open writes no backup when the enebular fetch fails", async () => {
+    const h = await boot();
+    await h.call("POST", "/enebular/login", { email: "a@b.c", password: "hunter2" });
+    await h.call("POST", "/enebular/project", { projectId: "P1" });
+    const r = await h.call("POST", "/enebular/open", { flowId: "NOPE" });
+    expect(r.status).toBe(502);
+    expect(r.json.error).toBe("enebular GET /projects/P1/flows/NOPE failed with 404");
+    expect(existsSync(join(h.userDir, ".enebular", "backups"))).toBe(false);
   }, 90_000);
 
   it("bad input returns 400 with {error}", async () => {

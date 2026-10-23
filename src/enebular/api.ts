@@ -10,7 +10,7 @@ export type DeployArgs = { assetId: string; assetVersionId: string; targetIds: s
 // Routes verified against production are listed in docs/probe-results.md (2026-10-21).
 // Routes marked UNVERIFIED come from the api.xlsx spec only; confirm them in Task 10.
 
-const agentBase = (pid: string) => `/projects/${pid}/execution-environment/agent`;
+const agentBase = (pid: string) => `/projects/${encodeURIComponent(pid)}/execution-environment/agent`;
 
 type SourceCodeResponse = { assetItem?: { sourceCode?: Record<string, unknown>; updatedAt?: string } };
 
@@ -21,12 +21,12 @@ export function listProjects(c: EnebularClient) {
 
 // UNVERIFIED: confirm in Task 10 (api.xlsx: GET /projects/:pid/flows)
 export function listFlows(c: EnebularClient, pid: string) {
-  return c.request<unknown>('GET', `/projects/${pid}/flows`);
+  return c.request<unknown>('GET', `/projects/${encodeURIComponent(pid)}/flows`);
 }
 
 /** Flow asset: { assetItem: { sourceCode: { flow, packages, credentialIds }, ... } } (verified). */
 export async function getFlow(c: EnebularClient, pid: string, fid: string) {
-  const res = await c.request<SourceCodeResponse>('GET', `/projects/${pid}/flows/${fid}`);
+  const res = await c.request<SourceCodeResponse>('GET', `/projects/${encodeURIComponent(pid)}/flows/${encodeURIComponent(fid)}`);
   const sc = res?.assetItem?.sourceCode ?? {};
   return {
     flow: (sc.flow ?? []) as Node[],
@@ -39,30 +39,30 @@ export async function getFlow(c: EnebularClient, pid: string, fid: string) {
 /** The server stores the request body itself as the flow's sourceCode (verified). Node credentials are never sent. */
 export function putFlowSource(c: EnebularClient, pid: string, fid: string, src: FlowSource) {
   const flow = stripCredentials(src.flow);
-  return c.request<unknown>('PUT', `/projects/${pid}/flows/${fid}/source`, { flow, packages: src.packages, credentialIds: [] });
+  return c.request<unknown>('PUT', `/projects/${encodeURIComponent(pid)}/flows/${encodeURIComponent(fid)}/source`, { flow, packages: src.packages, credentialIds: [] });
 }
 
 export function listVersions(c: EnebularClient, pid: string, fid: string) {
-  return c.request<unknown>('GET', `/projects/${pid}/flows/${fid}/versions`);
+  return c.request<unknown>('GET', `/projects/${encodeURIComponent(pid)}/flows/${encodeURIComponent(fid)}/versions`);
 }
 
 // UNVERIFIED: confirm in Task 10 (route and response shape assumed to mirror GET flows/:fid)
 export async function getVersion(c: EnebularClient, pid: string, fid: string, vid: string) {
   const res = await c.request<SourceCodeResponse & { sourceCode?: { flow?: Node[] }; flow?: Node[] }>(
     'GET',
-    `/projects/${pid}/flows/${fid}/versions/${vid}`,
+    `/projects/${encodeURIComponent(pid)}/flows/${encodeURIComponent(fid)}/versions/${encodeURIComponent(vid)}`,
   );
   const flow = res?.assetItem?.sourceCode?.flow ?? res?.sourceCode?.flow ?? res?.flow ?? [];
   return { flow: flow as Node[] };
 }
 
 export function createVersion(c: EnebularClient, pid: string, fid: string, title: string, description: string) {
-  return c.request<{ id: string }>('POST', `/projects/${pid}/flows/${fid}/versions`, { title, description });
+  return c.request<{ id: string }>('POST', `/projects/${encodeURIComponent(pid)}/flows/${encodeURIComponent(fid)}/versions`, { title, description });
 }
 
 // UNVERIFIED: confirm in Task 10 (file assets use /assets/:aid/versions as in mcp-enebular; flows use /flows/:fid/versions)
 export function createFileVersion(c: EnebularClient, pid: string, assetId: string, title: string, description: string) {
-  return c.request<{ id: string }>('POST', `/projects/${pid}/assets/${assetId}/versions`, { title, description });
+  return c.request<{ id: string }>('POST', `/projects/${encodeURIComponent(pid)}/assets/${encodeURIComponent(assetId)}/versions`, { title, description });
 }
 
 export async function listAgents(c: EnebularClient, pid: string): Promise<AgentRef[]> {
@@ -72,18 +72,18 @@ export async function listAgents(c: EnebularClient, pid: string): Promise<AgentR
 
 // UNVERIFIED: confirm in Task 10 (GET agent/:id is in the spec; the envVariables field in its response is assumed)
 export function getAgent(c: EnebularClient, pid: string, aid: string) {
-  return c.request<{ envVariables?: Record<string, string> } & Record<string, unknown>>('GET', `${agentBase(pid)}/${aid}`);
+  return c.request<{ envVariables?: Record<string, string> } & Record<string, unknown>>('GET', `${agentBase(pid)}/${encodeURIComponent(aid)}`);
 }
 
 export function putAgentEnv(c: EnebularClient, pid: string, aid: string, env: Record<string, string>) {
-  return c.request<unknown>('PUT', `${agentBase(pid)}/${aid}/env-variables`, { envVariables: env });
+  return c.request<unknown>('PUT', `${agentBase(pid)}/${encodeURIComponent(aid)}/env-variables`, { envVariables: env });
 }
 
 /** Latest log stream of the agent (verified); reflects with ~30-60s delay. */
 export async function getAgentLogs(c: EnebularClient, pid: string, aid: string) {
   const res = await c.request<{ logEventsInfo?: { events?: { message?: string; timestamp?: number }[] } }>(
     'GET',
-    `${agentBase(pid)}/${aid}/logs`,
+    `${agentBase(pid)}/${encodeURIComponent(aid)}/logs`,
   );
   return (res?.logEventsInfo?.events ?? []).map((e) => ({ message: String(e.message ?? ''), timestamp: e.timestamp ?? 0 }));
 }
@@ -93,7 +93,7 @@ export function deployFlow(c: EnebularClient, pid: string, args: DeployArgs) {
 }
 
 export function getAgentDeploys(c: EnebularClient, pid: string, aid: string) {
-  return c.request<unknown>('GET', `${agentBase(pid)}/${aid}/deploys`);
+  return c.request<unknown>('GET', `${agentBase(pid)}/${encodeURIComponent(aid)}/deploys`);
 }
 
 export function deployFile(c: EnebularClient, pid: string, args: DeployArgs) {
@@ -111,7 +111,7 @@ export async function uploadFileAsset(
 ): Promise<{ assetId: string }> {
   const integrity = createHash('sha256').update(args.data).digest('base64');
   const contentType = 'application/octet-stream';
-  const info = await c.request<{ url: string; key: string }>('POST', `/projects/${pid}/assets/upload-info`, {
+  const info = await c.request<{ url: string; key: string }>('POST', `/projects/${encodeURIComponent(pid)}/assets/upload-info`, {
     contentType,
     integrity,
     objKey: null,
@@ -130,7 +130,7 @@ export async function uploadFileAsset(
   };
   const created = await c.request<Record<string, unknown>>(
     'POST',
-    `/projects/${pid}/assets`,
+    `/projects/${encodeURIComponent(pid)}/assets`,
     {
       title: args.name,
       description: '',
@@ -149,5 +149,5 @@ export async function uploadFileAsset(
 
 // UNVERIFIED: confirm in Task 10 (api.xlsx: /projects/:pid/assets/:aid; DELETE method assumed)
 export function deleteAsset(c: EnebularClient, pid: string, aid: string) {
-  return c.request<unknown>('DELETE', `/projects/${pid}/assets/${aid}`);
+  return c.request<unknown>('DELETE', `/projects/${encodeURIComponent(pid)}/assets/${encodeURIComponent(aid)}`);
 }

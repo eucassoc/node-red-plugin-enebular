@@ -172,7 +172,8 @@
     "noFields": "No credential fields.",
     "note": "Values are never shown. Leave a field empty to keep it unchanged; \"clear\" removes the device value.",
     "newValue": "new value",
-    "saved": "Device values saved"
+    "saved": "Device values saved",
+    "rowTitle": "__name__ (__type__)"
   },
   "save": {
     "saved": "Saved to enebular",

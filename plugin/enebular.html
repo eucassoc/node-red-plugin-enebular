@@ -28,6 +28,9 @@
 .enb-overlay.on { display: flex; }
 .enb-overlay::before { content: ""; position: absolute; inset: 0; background: var(--red-ui-primary-background, #fff); opacity: .75; z-index: -1; }
 .enb-overlay .enb-spin { width: 22px; height: 22px; border-width: 3px; }
+.enb-nodeicon { position: relative; display: block; width: 26px; height: 26px; border-radius: 4px; box-sizing: border-box; border: 1px solid rgba(0,0,0,.25); overflow: hidden; flex: none; }
+.enb-nodeicon .red-ui-palette-icon { position: absolute; inset: 0; background-repeat: no-repeat; background-position: center; background-size: 16px; }
+.enb-nodeicon i.red-ui-palette-icon-fa { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 14px; }
 .enb-toggle { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; user-select: none; }
 .enb-toggle i { width: 10px; text-align: center; }
 .enb-dlg table { width: 100%; border-collapse: collapse; }
@@ -773,6 +776,88 @@
   }
 
   // ---------- per-device values ----------
+  // <label>
+  /**
+   * The label a node's own edit dialog shows for credential field `key`, in the current editor language.
+   * `html` is the node's edit template (script[data-template-name]); `ns` the i18n namespace the editor uses for it;
+   * `tr(fullKey)` translates. Returns "" when there is no matching <label for="node-input-KEY"> / "node-config-input-KEY".
+   */
+  function fieldLabelFromTemplate(html, key, tr, ns) {
+    if (typeof html !== "string" || !key) return "";
+    var ek = String(key).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    var re = new RegExp("<label\\b([^>]*\\bfor\\s*=\\s*[\"']node-(?:config-)?input-" + ek + "[\"'][^>]*)>([\\s\\S]*?)</label>", "i");
+    var m = re.exec(html);
+    if (!m) return "";
+    // data-i18n="[html]ns:key;[title]other": the first entry that is not an attribute target is the text
+    function resolve(spec) {
+      var parts = String(spec).split(";");
+      for (var i = 0; i < parts.length; i++) {
+        var k = parts[i].trim();
+        var pm = /^\[([a-z]+)\]/i.exec(k);
+        if (pm) { if (pm[1].toLowerCase() !== "html") continue; k = k.slice(pm[0].length); }
+        if (!k) continue;
+        var full = k.indexOf(":") === -1 ? ns + ":" + k : k;
+        var out = tr(full);
+        return (out === full || out === k) ? "" : String(out);   // an unresolved key is not a label
+      }
+      return "";
+    }
+    var openTag = /\bdata-i18n\s*=\s*"([^"]*)"/i.exec(m[1]);
+    var inner = m[2];
+    if (openTag) inner = resolve(openTag[1]) || inner;
+    inner = inner.replace(/<i\b[^>]*>[\s\S]*?<\/i>/gi, " ");
+    // nested elements with their own data-i18n: replace the element by its translation
+    inner = inner.replace(/<(\w+)\b([^>]*\bdata-i18n\s*=\s*"([^"]*)"[^>]*)>[\s\S]*?<\/\1>/gi, function (_all, _tag, attrs, spec) {
+      if (/display\s*:\s*none/i.test(attrs)) return " "; // e.g. the bearer-token wording that is shown only for another auth type
+      return " " + resolve(spec) + " ";
+    });
+    var text = inner.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+      .replace(/\s+/g, " ").trim().replace(/\s*[:：]$/, "").trim();
+    return text;
+  }
+  // </label>
+  var tplCache = {};
+  /** Line 2 of a value row: the node dialog's own label for the field, else the key. */
+  function fieldLabel(type, key) {
+    var def = null;
+    try { def = RED.nodes.getType(type); } catch (e) { def = null; }
+    var ns = def && def.set && def.set.module !== "node-red" ? def.set.id : "node-red";
+    if (!tplCache.hasOwnProperty(type)) {
+      var tpl = $("script[data-template-name]").filter(function () { return $(this).attr("data-template-name") === type; }).first();
+      tplCache[type] = tpl.length ? tpl.html() : "";
+    }
+    var label = "";
+    try { label = fieldLabelFromTemplate(tplCache[type], key, function (k) { return RED._(k); }, ns); } catch (e) { label = ""; }
+    return label || key;
+  }
+  /** The name the palette shows for a node type (paletteLabel as the editor evaluates it), else the type name. */
+  function typeLabel(type) {
+    var def = null;
+    try { def = RED.nodes.getType(type); } catch (e) { def = null; }
+    var label = "";
+    try { label = def && RED.utils && RED.utils.getPaletteLabel ? RED.utils.getPaletteLabel(type, def) : ""; } catch (e) { label = ""; }
+    return label ? String(label) : type;
+  }
+  /** A small palette-node look-alike: a swatch in the type's color holding the node's icon. Decorative; empty swatch on any failure. */
+  function nodeIconSwatch(type, nodeId) {
+    var sw = el("span", "enb-nodeicon").attr("aria-hidden", "true").css("background-color", "#ddd");
+    var def = null, node = null;
+    try { def = RED.nodes.getType(type); } catch (e) { def = null; }
+    try { node = nodeId ? RED.nodes.node(nodeId) : null; } catch (e) { node = null; }
+    try {
+      var color = RED.utils && RED.utils.getNodeColor ? RED.utils.getNodeColor(type, def || {}) : (def && def.color);
+      if (color) sw.css("background-color", color);
+    } catch (e) { /* neutral fallback */ }
+    try {
+      if (RED.utils && RED.utils.getNodeIcon && RED.utils.createIconElement) {
+        RED.utils.createIconElement(RED.utils.getNodeIcon(def || {}, node || { type: type }), sw, false);
+      }
+    } catch (e) { sw.empty(); }
+    return sw;
+  }
+  /** Line 1 of a value row: "<node name> (<type label>)", or only the type label when the node has no name. */
+  function rowTitle(name, tlabel) { return name ? t("values.rowTitle", { name: name, type: tlabel }) : tlabel; }
+
   function credNodes() {
     var res = [];
     RED.nodes.createCompleteNodeSet({ credentials: false }).forEach(function (n) {
@@ -835,7 +920,8 @@
         });
         if (!f.set) clearBtn.hide();
         tbl.append(el("tr")
-          .append(el("td").append(el("div", "", f.nodeName || f.nodeId)).append(el("div", "enb-sub", f.type + " / " + f.field)))
+          .append(el("td").css({ width: "30px", paddingRight: "0" }).append(nodeIconSwatch(f.type, f.nodeId)))
+          .append(el("td").append(el("div", "", rowTitle(f.nodeName, typeLabel(f.type)))).append(el("div", "enb-sub", fieldLabel(f.type, f.field))))
           .append(el("td").append(state))
           .append(el("td").append(input))
           .append(el("td").append(clearBtn)));

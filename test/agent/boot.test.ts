@@ -1,0 +1,148 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { bootAgent } from "../../src/agent/boot";
+import { LocalStore } from "../../src/store/files";
+import { Vault } from "../../src/store/vault";
+import { seal, fingerprint } from "../../src/crypto/sealed";
+import { encryptNr, decryptNr } from "../../src/crypto/nrcred";
+import { startNodeRed } from "../helpers/nodered";
+
+const P = "[enebular-plugin] ";
+const SECRET = "s3cret";
+let dir: string;
+let lines: string[];
+const print = (l: string) => lines.push(l);
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "enb-boot-")); lines = []; });
+
+const pubOf = () => JSON.parse(readFileSync(join(dir, ".enebular/agent-key.json"), "utf8")).publicKey as string;
+const bundle = (pub: string, o: { flowId?: string; sentAt?: number; creds?: any } = {}) =>
+  seal(pub, Buffer.from(JSON.stringify({ flowId: o.flowId ?? "F1", sentAt: o.sentAt ?? 1000, creds: o.creds ?? { n1: { user: "u", password: "p" } } })), fingerprint(pub));
+const boot = (env: NodeJS.ProcessEnv = {}, ...rest: [secret?: string | false | undefined]) =>
+  bootAgent({ userDir: dir, flowFile: "flows.json", secret: rest.length ? rest[0] : SECRET, env, print });
+const writeFlows = (ids: string[]) => writeFileSync(join(dir, "flows.json"), JSON.stringify(ids.map((id) => ({ id, type: "x" }))));
+const readCred = (secret: string | false = SECRET) => {
+  const j = JSON.parse(readFileSync(join(dir, "flows_cred.json"), "utf8"));
+  return secret === false ? j : decryptNr(secret, j.$);
+};
+
+describe("bootAgent", () => {
+  it("creates key once and prints pubkey each boot", () => {
+    boot();
+    const first = pubOf();
+    lines = [];
+    boot();
+    expect(pubOf()).toBe(first);
+    expect(readFileSync(join(dir, ".enebular/agent-key.json"), "utf8")).toContain("privateKey");
+  });
+
+  it("stores bundle and acks", () => {
+    writeFlows(["n1", "n2"]);
+    boot();
+    lines = [];
+    boot({ ENEBULAR_PLUGIN_CRED: bundle(pubOf()) });
+    expect(lines).toContain(P + "cred-ack F1 1000");
+    expect(new Vault(new LocalStore(dir, SECRET)).getShared("F1")).toEqual({ n1: { user: "u", password: "p" } });
+    expect(readCred()).toEqual({ n1: { user: "u", password: "p" } });
+  });
+
+  it("ignores replayed bundle", () => {
+    writeFlows(["n1"]);
+    boot();
+    const b = bundle(pubOf());
+    boot({ ENEBULAR_PLUGIN_CRED: b });
+    new Vault(new LocalStore(dir, SECRET)).setShared("F1", { n1: { user: "changed" } });
+    lines = [];
+    boot({ ENEBULAR_PLUGIN_CRED: b });
+    expect(lines.some((l) => l.includes("cred-ack"))).toBe(false);
+    expect(new Vault(new LocalStore(dir, SECRET)).getShared("F1")).toEqual({ n1: { user: "changed" } });
+    // an older sentAt is ignored too, a newer one accepted
+    lines = [];
+    boot({ ENEBULAR_PLUGIN_CRED: bundle(pubOf(), { sentAt: 999 }) });
+    expect(lines.some((l) => l.includes("cred-ack"))).toBe(false);
+    boot({ ENEBULAR_PLUGIN_CRED: bundle(pubOf(), { sentAt: 1001 }) });
+    expect(lines).toContain(P + "cred-ack F1 1001");
+  });
+
+  it("only writes creds for node ids in the flow file and overlays existing flows_cred.json (vault wins)", () => {
+    writeFlows(["n1", "n2"]);
+    writeFileSync(join(dir, "flows_cred.json"), JSON.stringify({ $: encryptNr(SECRET, { n1: { user: "old", extra: "keep" }, n2: { user: "two" } }) }));
+    boot();
+    boot({ ENEBULAR_PLUGIN_CRED: bundle(pubOf(), { creds: { n1: { user: "new" }, zz: { user: "other" } } }) });
+    expect(readCred()).toEqual({ n1: { user: "new", extra: "keep" }, n2: { user: "two" } });
+  });
+
+  it("secret=false writes plain flows_cred.json", () => {
+    writeFlows(["n1"]);
+    boot({}, false);
+    boot({ ENEBULAR_PLUGIN_CRED: bundle(pubOf()) }, false);
+    expect(readCred(false)).toEqual({ n1: { user: "u", password: "p" } });
+  });
+
+  it("undefined secret: plain write when no encrypted file exists", () => {
+    writeFlows(["n1"]);
+    boot({}, undefined);
+    boot({ ENEBULAR_PLUGIN_CRED: bundle(pubOf()) }, undefined);
+    expect(readCred(false)).toEqual({ n1: { user: "u", password: "p" } });
+    // and the next boot with a real secret still works
+    lines = [];
+    boot({}, SECRET);
+    expect(lines.some((l) => l.includes("error"))).toBe(false);
+  });
+
+  it("empty-string secret with an encrypted flows_cred.json: error, file untouched", () => {
+    writeFlows(["n1"]);
+    const orig = JSON.stringify({ $: encryptNr(SECRET, { n1: { user: "old" } }) });
+    writeFileSync(join(dir, "flows_cred.json"), orig);
+    boot({}, "");
+    const b = bundle(pubOf());
+    lines = [];
+    boot({ ENEBULAR_PLUGIN_CRED: b }, "");
+    expect(lines).toContain(P + "error no credentialSecret");
+    expect(readFileSync(join(dir, "flows_cred.json"), "utf8")).toBe(orig);
+    expect(lines.some((l) => l.includes("cred-ack"))).toBe(false);
+  });
+
+  it("bad bundle does not throw and leaks nothing", () => {
+    writeFlows(["n1"]);
+    boot();
+    for (const bad of ["garbage", bundle(pubOf()).slice(0, -8), seal(pubOf(), Buffer.from("not json"), fingerprint(pubOf())),
+      seal(pubOf(), Buffer.from(JSON.stringify({ flowId: "../x", sentAt: 1, creds: {} })), fingerprint(pubOf())),
+      seal(pubOf(), Buffer.from("{}"), "wrong-aad")]) {
+      lines = [];
+      expect(() => boot({ ENEBULAR_PLUGIN_CRED: bad })).not.toThrow();
+      expect(lines.some((l) => l.startsWith(P + "error "))).toBe(true);
+      expect(lines.some((l) => l.includes("cred-ack"))).toBe(false);
+    }
+    expect(existsSync(join(dir, "flows_cred.json"))).toBe(false);
+  });
+
+  it("does not print private key or plaintext creds", () => {
+    writeFlows(["n1"]);
+    boot();
+    boot({ ENEBULAR_PLUGIN_CRED: bundle(pubOf()) });
+    const priv = JSON.parse(readFileSync(join(dir, ".enebular/agent-key.json"), "utf8")).privateKey;
+    const all = lines.join("\n");
+    expect(all).not.toContain(priv);
+    expect(all).not.toContain('"password"');
+  });
+
+  it("writes flows_cred readable by node-red", async () => {
+    writeFileSync(join(dir, "flows.json"), JSON.stringify([
+      { id: "b1", type: "mqtt-broker", name: "b", broker: "localhost", port: "1883" },
+    ]));
+    boot();
+    boot({ ENEBULAR_PLUGIN_CRED: bundle(pubOf(), { creds: { b1: { user: "alice", password: "pw" } } }) });
+    const nr = await startNodeRed({ userDir: dir, settings: { credentialSecret: SECRET, flowFile: "flows.json" } });
+    try {
+      const r = await fetch(`http://127.0.0.1:${nr.port}/credentials/mqtt-broker/b1`);
+      expect(r.status).toBe(200);
+      const j: any = await r.json();
+      expect(j.has_password).toBe(true);
+      expect(j.user).toBe("alice");
+    } finally {
+      await nr.stop();
+    }
+  }, 90_000);
+});

@@ -23,6 +23,17 @@ export type BootOpts = {
   secret: string | false | undefined;
   env: NodeJS.ProcessEnv;
   print: (line: string) => void;
+  /** Starts a one-shot timer that must not keep the process alive. Default: setTimeout(...).unref(). */
+  timer?: (fn: () => void, ms: number) => void;
+};
+/**
+ * enebular's log stream loses lines around a Node-RED restart (every handoff causes one), so the lines this boot produced
+ * (pubkey, and an ack if one was produced) are printed again at these delays after boot. The device journal keeps them all.
+ */
+export const REPEAT_MS = [30_000, 60_000, 120_000];
+const defaultTimer = (fn: () => void, ms: number): void => {
+  const h = setTimeout(fn, ms) as unknown as { unref?: () => void };
+  h.unref?.();
 };
 
 const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -58,6 +69,9 @@ function credFilePath(userDir: string, flowFile: string, credentialsFile?: strin
 /** Synchronous; never throws. Must finish before Node-RED reads flows_cred.json. */
 export function bootAgent(o: BootOpts): void {
   const out = (m: string) => o.print(PREFIX + m);
+  // Lines this boot actually produced and that are worth repeating; never anything invented or from an earlier boot.
+  const repeat: string[] = [];
+  const outKeep = (m: string) => { out(m); repeat.push(m); };
   const fail = (e: unknown) => out(`error ${e instanceof Error ? e.message : String(e)}`);
   try {
     // Key material and replay state are independent of credentialSecret: plain, 0600.
@@ -67,7 +81,7 @@ export function bootAgent(o: BootOpts): void {
       key = generateKeyPair();
       meta.writeJson(KEY_FILE, key);
     }
-    out(`pubkey ${key.publicKey}`);
+    outKeep(`pubkey ${key.publicKey}`);
 
     const credPath = credFilePath(o.userDir, o.flowFile, o.credentialsFile);
     let existing: unknown;
@@ -92,7 +106,7 @@ export function bootAgent(o: BootOpts): void {
       if (!received) return;
       const state = meta.readJson<Record<string, number>>(STATE_FILE) ?? {};
       meta.writeJson(STATE_FILE, { ...state, [received.flowId]: received.sentAt });
-      out(`cred-ack ${received.flowId} ${received.sentAt}`);
+      outKeep(`cred-ack ${received.flowId} ${received.sentAt}`);
     };
 
     // Collect vault values for node ids present in the flow file.
@@ -158,6 +172,11 @@ export function bootAgent(o: BootOpts): void {
     finish();
   } catch (e) {
     fail(e);
+  } finally {
+    if (repeat.length) {
+      const timer = o.timer ?? defaultTimer;
+      for (const ms of REPEAT_MS) timer(() => { for (const m of repeat) out(m); }, ms);
+    }
   }
 }
 

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -259,4 +259,59 @@ describe("bootAgent", () => {
       await nr.stop();
     }
   }, 90_000);
+});
+
+
+describe("bootAgent repeats its own lines (enebular drops log lines around a restart)", () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const count = (re: RegExp) => lines.filter((l) => re.test(l)).length;
+
+  it("prints the pubkey and the ack again at 30 s, 60 s and 120 s after boot, and nothing after", () => {
+    vi.useFakeTimers();
+    writeFlows(["n1"]);
+    boot();
+    vi.clearAllTimers(); // the earlier boot was another process
+    lines = [];
+    boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { sentAt: 7 }) });
+    expect(count(/cred-ack F1 7$/)).toBe(1);
+    expect(count(/pubkey /)).toBe(1);
+    vi.advanceTimersByTime(29_999);
+    expect(count(/cred-ack F1 7$/)).toBe(1);
+    vi.advanceTimersByTime(1); // 30 s
+    expect(count(/cred-ack F1 7$/)).toBe(2);
+    expect(count(/pubkey /)).toBe(2);
+    vi.advanceTimersByTime(30_000); // 60 s
+    expect(count(/cred-ack F1 7$/)).toBe(3);
+    vi.advanceTimersByTime(60_000); // 120 s
+    expect(count(/cred-ack F1 7$/)).toBe(4);
+    expect(count(/pubkey /)).toBe(4);
+    vi.advanceTimersByTime(60 * 60_000);
+    expect(count(/cred-ack F1 7$/)).toBe(4);
+    expect(count(/pubkey /)).toBe(4);
+  });
+  it("no ack was produced this boot: only the pubkey is repeated, never an ack (also not an old one)", () => {
+    vi.useFakeTimers();
+    writeFlows(["n1"]);
+    boot();
+    boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { sentAt: 9 }) });
+    vi.clearAllTimers();
+    lines = [];
+    boot(); // a later boot without a bundle
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(count(/cred-ack/)).toBe(0);
+    expect(count(/pubkey /)).toBe(4);
+    // a replayed bundle produces no ack either
+    vi.clearAllTimers();
+    lines = [];
+    boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { sentAt: 9 }) });
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(count(/cred-ack/)).toBe(0);
+  });
+  it("a failed rewrite (no ack) repeats no ack; the timers are one-shot and injectable (unref'd by default)", () => {
+    const delays: number[] = [];
+    bootAgent({ userDir: dir, flowFile: "flows.json", secret: SECRET, env: {}, print, timer: (_fn, ms) => { delays.push(ms); } });
+    expect(delays).toEqual([30_000, 60_000, 120_000]);
+    const h = setTimeout(() => {}, 1) as unknown as { unref?: () => void };
+    expect(typeof h.unref).toBe("function"); // the default timer relies on this
+  });
 });

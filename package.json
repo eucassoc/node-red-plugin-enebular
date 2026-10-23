@@ -11,7 +11,9 @@
   "scripts": {
     "build": "tsc",
     "test": "vitest run",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "dev:fake": "node scripts/fake-enebular.mjs",
+    "dev:local": "bash scripts/dev-local.sh"
   },
   "peerDependencies": { "node-red": ">=4.0.0" },
   "devDependencies": {

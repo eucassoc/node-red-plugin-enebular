@@ -1,0 +1,546 @@
+<style>
+.enb-root { height: 100%; overflow-y: auto; padding: 8px; box-sizing: border-box; font-size: 13px; }
+.enb-warn { background: #fff3cd; color: #664d03; border: 1px solid #ffecb5; padding: 6px 8px; margin-bottom: 8px; border-radius: 3px; }
+.enb-err { color: #b02a37; margin: 4px 0; word-break: break-word; }
+.enb-ok { color: #198754; }
+.enb-sec { margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--red-ui-secondary-border-color, #ddd); }
+.enb-sec h4 { margin: 0 0 6px 0; display: flex; align-items: center; justify-content: space-between; font-size: 13px; }
+.enb-row { display: flex; align-items: center; gap: 6px; padding: 3px 0; flex-wrap: wrap; }
+.enb-row .enb-grow { flex: 1 1 auto; min-width: 0; word-break: break-word; }
+.enb-sub { color: #888; font-size: 11px; }
+.enb-badge { display: inline-block; padding: 0 5px; border-radius: 8px; font-size: 10px; background: #e2e3e5; color: #333; }
+.enb-badge.good { background: #d1e7dd; color: #0f5132; }
+.enb-badge.bad { background: #f8d7da; color: #842029; }
+.enb-badge.info { background: #cfe2ff; color: #084298; }
+.enb-mono { font-family: monospace; font-size: 11px; }
+.enb-root input[type=text], .enb-root input[type=password], .enb-root input[type=email], .enb-root select, .enb-dlg input[type=text], .enb-dlg input[type=password], .enb-dlg select, .enb-dlg textarea { width: 100%; box-sizing: border-box; }
+.enb-busy { display: none; color: #0d6efd; font-size: 11px; }
+.enb-busy.on { display: inline; }
+.enb-dlg table { width: 100%; border-collapse: collapse; }
+.enb-dlg td, .enb-dlg th { padding: 3px 4px; text-align: left; vertical-align: middle; }
+.enb-dlg pre { max-height: 55vh; overflow: auto; background: #f6f6f6; padding: 6px; font-size: 11px; white-space: pre-wrap; word-break: break-all; }
+</style>
+<script type="text/javascript">
+(function () {
+  "use strict";
+
+  // ---------- helpers ----------
+  function el(tag, cls, text) {
+    var e = $("<" + tag + ">");
+    if (cls) e.addClass(cls);
+    if (text !== undefined && text !== null) e.text(String(text));
+    return e;
+  }
+  function btn(label, cls, fn) {
+    var b = el("button", "red-ui-button red-ui-button-small " + (cls || ""), label).attr("type", "button");
+    if (fn) b.on("click", function (ev) { ev.preventDefault(); fn(b); });
+    return b;
+  }
+  function badge(text, kind) { return el("span", "enb-badge " + (kind || ""), text); }
+  function errMsg(xhr) {
+    if (xhr && xhr.responseJSON && xhr.responseJSON.error) return String(xhr.responseJSON.error);
+    if (xhr && xhr.status === 0) return "could not reach Node-RED";
+    if (xhr && xhr.statusText) return xhr.status + " " + xhr.statusText;
+    return String(xhr);
+  }
+  function items(res) { return Array.isArray(res) ? res : (res && Array.isArray(res.items) ? res.items : []); }
+  function titleOf(o) { return o.title || o.name || o.id; }
+
+  var inflight = 0;
+  var activeJobs = 0;
+  function isBusy() { return inflight > 0 || activeJobs > 0; }
+  function updateBusy() {
+    var busy = isBusy();
+    $(".enb-guard").prop("disabled", busy);
+    $(".enb-busy").toggleClass("on", busy);
+  }
+  /** All calls use relative URLs so httpAdminRoot works; Node-RED's ajax setup adds the auth header. */
+  function api(method, path, body) {
+    var mutating = method !== "GET";
+    if (mutating) { inflight++; updateBusy(); }
+    return $.ajax({
+      url: "enebular/" + path,
+      type: method,
+      contentType: "application/json",
+      data: body === undefined ? undefined : JSON.stringify(body),
+      dataType: "json",
+      cache: false
+    }).always(function () {
+      if (mutating) { inflight--; updateBusy(); }
+    });
+  }
+
+  function dialog(title, content, buttons, opts) {
+    opts = opts || {};
+    var d = el("div", "enb-dlg").append(content);
+    d.dialog({
+      title: title, modal: true, width: opts.width || 480, maxHeight: 640, closeOnEscape: true,
+      close: function () { if (opts.onclose) opts.onclose(); d.dialog("destroy").remove(); },
+      buttons: (buttons || []).map(function (b) {
+        return { text: b.text, "class": "red-ui-button" + (b.guard ? " enb-guard" : ""), click: function () { b.click(d); } };
+      })
+    });
+    updateBusy();
+    d.recenter = function () { d.dialog("option", "position", { my: "center", at: "center", of: window }); };
+    return d;
+  }
+  function confirmDlg(title, message, okText, ok) {
+    dialog(title, el("p", "", message), [
+      { text: "cancel", click: function (d) { d.dialog("close"); } },
+      { text: okText, click: function (d) { d.dialog("close"); ok(); } }
+    ]);
+  }
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(function () { RED.notify("Copied", { type: "success", timeout: 1500 }); },
+        function () { fallbackCopy(text); });
+    }
+    fallbackCopy(text);
+  }
+  function fallbackCopy(text) {
+    var t = $("<textarea>").val(text).css({ position: "fixed", opacity: 0 }).appendTo(document.body);
+    t[0].select();
+    try { document.execCommand("copy"); RED.notify("Copied", { type: "success", timeout: 1500 }); } catch (e) { RED.notify("Copy failed", "error"); }
+    t.remove();
+  }
+
+  // ---------- state ----------
+  var S = { status: null, projects: [], flows: [], versions: [], agents: [], error: {} };
+  var root;
+
+  // ---------- packages ----------
+  /** module -> version for every non-core node type in the workspace. Core nodes report module "node-red". */
+  function collectPackages(flows) {
+    var pk = {};
+    flows.forEach(function (n) {
+      if (!n || typeof n.type !== "string") return;
+      var set;
+      try { set = RED.nodes.registry.getNodeSetForType(n.type); } catch (e) { set = null; }
+      if (!set || !set.module || set.module === "node-red") return;
+      pk[set.module] = set.version;
+    });
+    return pk;
+  }
+
+  // ---------- save ----------
+  function sendSave(payload) {
+    return api("POST", "save", payload).done(function () {
+      RED.notify("Saved to enebular", { type: "success", timeout: 2000 });
+    }).fail(function (xhr) {
+      var n = RED.notify("Failed to save to enebular: " + errMsg(xhr), {
+        type: "error", timeout: -1,
+        buttons: [
+          { text: "close", click: function () { n.close(); } },
+          { text: "retry", class: "primary", click: function () { n.close(); sendSave(payload); } }
+        ]
+      });
+    });
+  }
+  function onDeploy() {
+    if (!S.status || !S.status.openFlow) return;
+    var flows = RED.nodes.createCompleteNodeSet({ credentials: false });
+    sendSave({ flows: flows, packages: collectPackages(flows) });
+  }
+
+  // ---------- refresh ----------
+  function loadStatus() {
+    return api("GET", "status").done(function (s) { S.status = s; S.error.status = null; })
+      .fail(function (x) { S.status = null; S.error.status = errMsg(x); });
+  }
+  function loadLists() {
+    var st = S.status;
+    var jobs = [];
+    S.projects = []; S.flows = []; S.versions = []; S.agents = [];
+    if (!st || !st.loggedIn) return $.Deferred().resolve().promise();
+    jobs.push(api("GET", "projects").done(function (r) { S.projects = items(r); S.error.projects = null; }).fail(function (x) { S.error.projects = errMsg(x); }));
+    if (st.projectId) {
+      jobs.push(api("GET", "flows").done(function (r) { S.flows = items(r); S.error.flows = null; }).fail(function (x) { S.error.flows = errMsg(x); }));
+      jobs.push(api("GET", "agents").done(function (r) { S.agents = Array.isArray(r) ? r : []; S.error.agents = null; }).fail(function (x) { S.error.agents = errMsg(x); }));
+      if (st.openFlow) jobs.push(api("GET", "versions").done(function (r) { S.versions = items(r); S.error.versions = null; }).fail(function (x) { S.error.versions = errMsg(x); }));
+    }
+    return $.when.apply($, jobs.map(function (j) { var d = $.Deferred(); j.always(function () { d.resolve(); }); return d.promise(); }));
+  }
+  function refresh() {
+    return loadStatus().always(function () { loadLists().always(render); });
+  }
+
+  // ---------- render ----------
+  function section(title, headExtra) {
+    var s = el("div", "enb-sec");
+    var h = el("h4").append(el("span", "", title));
+    if (headExtra) h.append(headExtra);
+    s.append(h);
+    return s;
+  }
+  function errLine(msg) { return msg ? el("div", "enb-err", msg) : $(); }
+
+  function render() {
+    if (!root) return;
+    root.empty();
+    var st = S.status;
+    if (!st) {
+      root.append(errLine(S.error.status || "enebular status unavailable"));
+      root.append(btn("retry", "", refresh));
+      return;
+    }
+    if (st.plaintext) {
+      root.append(el("div", "enb-warn", "Warning: Node-RED has no credentialSecret (credentialSecret: false). Credentials kept by this plugin are stored in plain text on disk."));
+    }
+    var head = el("div", "enb-row").append(el("span", "enb-grow").append(el("span", "enb-busy", "busy: working..."))).append(btn("refresh", "", refresh));
+    root.append(head);
+
+    if (!st.loggedIn) return renderLogin();
+
+    // account + project
+    var acct = section("Account", btn("log out", "enb-guard", function () {
+      api("POST", "logout").always(refresh);
+    }));
+    acct.append(el("div", "", st.email || ""));
+    root.append(acct);
+
+    var psec = section("Project");
+    var sel = el("select");
+    sel.append(el("option", "", "- select a project -").val(""));
+    S.projects.forEach(function (p) { sel.append(el("option", "", titleOf(p)).val(p.id)); });
+    sel.val(st.projectId || "");
+    sel.on("change", function () {
+      if (!sel.val()) return;
+      api("POST", "project", { projectId: sel.val() }).always(refresh);
+    });
+    psec.append(sel).append(errLine(S.error.projects));
+    root.append(psec);
+    if (!st.projectId) return;
+
+    renderFlows();
+    if (st.openFlow) renderVersions();
+    renderAgents();
+    updateBusy();
+  }
+
+  function renderLogin() {
+    var sec = section("Log in to enebular");
+    var email = el("input").attr({ type: "email", placeholder: "email", autocomplete: "username" });
+    var pw = el("input").attr({ type: "password", placeholder: "password", autocomplete: "current-password" });
+    var msg = el("div");
+    function go() {
+      msg.empty();
+      api("POST", "login", { email: email.val(), password: pw.val() })
+        .done(function () { pw.val(""); refresh(); })
+        .fail(function (x) { msg.append(errLine("Login failed: " + errMsg(x))); });
+    }
+    pw.on("keydown", function (e) { if (e.key === "Enter") go(); });
+    sec.append(el("div", "enb-row").append(email)).append(el("div", "enb-row").append(pw))
+      .append(el("div", "enb-row").append(btn("log in", "primary enb-guard", go))).append(msg);
+    root.append(sec);
+  }
+
+  function renderFlows() {
+    var st = S.status;
+    var sec = section("Flows");
+    if (st.openFlow) {
+      sec.append(el("div", "enb-row").append(badge("open", "good")).append(el("span", "enb-grow", st.openFlow.title)));
+    } else {
+      sec.append(el("div", "enb-sub", "No flow is open. Opening a flow replaces the flows in this editor (a backup is kept)."));
+    }
+    S.flows.forEach(function (f) {
+      var row = el("div", "enb-row").append(el("span", "enb-grow", titleOf(f)));
+      if (st.openFlow && st.openFlow.id === f.id) row.append(badge("open", "good"));
+      else row.append(btn("open", "enb-guard", function () { openFlow(f); }));
+      sec.append(row);
+    });
+    sec.append(errLine(S.error.flows));
+    root.append(sec);
+  }
+
+  function openFlow(f) {
+    function go() {
+      api("POST", "open", { flowId: f.id, title: titleOf(f) }).done(function (r) {
+        try {
+          if (r && r.warnings && r.warnings.length) sessionStorage.setItem("enebular.warnings", JSON.stringify(r.warnings));
+        } catch (e) { /* storage unavailable */ }
+        location.reload();
+      }).fail(function (x) { RED.notify("Could not open flow: " + errMsg(x), "error"); });
+    }
+    if (RED.nodes.dirty()) {
+      confirmDlg("Open flow", "This editor has undeployed changes. Opening \"" + titleOf(f) + "\" replaces all flows here. Continue?", "open anyway", go);
+    } else {
+      confirmDlg("Open flow", "Open \"" + titleOf(f) + "\"? This replaces all flows in this editor (the current flows are backed up).", "open", go);
+    }
+  }
+
+  function renderVersions() {
+    var sec = section("Versions", btn("create", "enb-guard", createVersionDialog));
+    S.versions.forEach(function (v) {
+      var row = el("div", "enb-row");
+      var info = el("span", "enb-grow").append(el("div", "", titleOf(v)));
+      var sub = [v.description, v.createdAt].filter(Boolean).join(" - ");
+      if (sub) info.append(el("div", "enb-sub", sub));
+      row.append(info).append(btn("view", "", function () { viewVersion(v); }));
+      sec.append(row);
+    });
+    if (!S.versions.length && !S.error.versions) sec.append(el("div", "enb-sub", "No versions yet."));
+    sec.append(errLine(S.error.versions));
+    root.append(sec);
+  }
+
+  function createVersionDialog() {
+    var title = el("input").attr({ type: "text", placeholder: "title" });
+    var desc = el("textarea").attr({ rows: 3, placeholder: "description (optional)" });
+    var msg = el("div");
+    var c = el("div").append(el("div", "enb-row").append(title)).append(el("div", "enb-row").append(desc)).append(msg)
+      .append(el("div", "enb-sub", "The current editor contents are sent; they must match what was last saved to enebular (deploy first)."));
+    dialog("Create version", c, [
+      { text: "cancel", click: function (d) { d.dialog("close"); } },
+      { text: "create", guard: true, click: function (d) {
+        msg.empty();
+        if (!title.val().trim()) { msg.append(errLine("Title is required")); return; }
+        api("POST", "versions", {
+          title: title.val().trim(), description: desc.val(),
+          flows: RED.nodes.createCompleteNodeSet({ credentials: false })
+        }).done(function () {
+          d.dialog("close"); RED.notify("Version created", { type: "success", timeout: 2000 }); refresh();
+        }).fail(function (x) { msg.append(errLine(errMsg(x))); });
+      } }
+    ]);
+  }
+
+  function viewVersion(v) {
+    var pre = el("pre", "", "loading...");
+    var text = "";
+    var c = el("div").append(pre);
+    var vdlg = dialog("Version: " + titleOf(v), c, [
+      { text: "copy", click: function () { if (text) copyText(text); } },
+      { text: "close", click: function (d) { d.dialog("close"); } }
+    ], { width: 720 });
+    api("GET", "versions/" + encodeURIComponent(v.id)).done(function (r) {
+      text = JSON.stringify(r && r.flow !== undefined ? r.flow : r, null, 2);
+      pre.text(text); vdlg.recenter();
+    }).fail(function (x) { pre.text("Could not load version: " + errMsg(x)); });
+  }
+
+  function renderAgents() {
+    var st = S.status;
+    var sec = section("Agents", btn("deploy", "primary enb-guard", deployDialog));
+    S.agents.forEach(function (a) {
+      var row = el("div", "enb-row");
+      var info = el("span", "enb-grow").append(el("div", "", a.title || a.identifier || a.id));
+      var line = el("div", "enb-sub");
+      line.append(a.hasPlugin ? badge("plugin", "good") : badge("no plugin", "bad")).append(" ");
+      if (a.fingerprint) line.append(el("span", "enb-mono", a.fingerprint)).append(" ");
+      if (a.overrides) line.append(badge("overrides", "info"));
+      info.append(line);
+      row.append(info);
+      if (st.openFlow) row.append(btn("device values", "", function () { overridesDialog(a); }));
+      if (!a.hasPlugin) row.append(btn("install", "enb-guard", function () { installDialog(a); }));
+      sec.append(row);
+    });
+    if (!S.agents.length && !S.error.agents) sec.append(el("div", "enb-sub", "No agents."));
+    sec.append(errLine(S.error.agents));
+    root.append(sec);
+  }
+
+  // ---------- jobs ----------
+  /** Polls GET jobs/:id every 2s until `isEnd(job)`; counts as an active job (disables conflicting buttons). */
+  function pollJob(jobId, onUpdate, isEnd) {
+    activeJobs++; updateBusy();
+    var stopped = false;
+    function finish() { if (!stopped) { stopped = true; activeJobs--; updateBusy(); } }
+    function tick() {
+      if (stopped) return;
+      api("GET", "jobs/" + encodeURIComponent(jobId)).done(function (j) {
+        onUpdate(j);
+        if (isEnd(j)) { finish(); refresh(); } else setTimeout(tick, 2000);
+      }).fail(function (x) { finish(); onUpdate(null, errMsg(x)); });
+    }
+    tick();
+    return finish;
+  }
+
+  var CRED_TEXT = {
+    acked: ["credentials delivered", "good"],
+    pending: ["pending", ""],
+    skipped: ["skipped (deploy did not finish)", "bad"],
+    timeout: ["agent did not confirm in time", "bad"],
+    "no-pubkey": ["agent not ready / plugin not installed (credentials not delivered)", "bad"],
+    "key-changed": ["agent key changed - not delivered", "bad"],
+    "flow-disabled": ["flow disabled on agent - not delivered", "bad"]
+  };
+  function credBadge(c) {
+    var t = CRED_TEXT[c];
+    if (t) return badge(t[0], t[1]);
+    return badge(String(c), "bad");
+  }
+  var JOB_TEXT = {
+    deploying: "deploying...", handoff: "delivering credentials...", done: "done",
+    incomplete: "flow deployed, but credentials were not delivered to some agents", failed: "failed"
+  };
+
+  function deployDialog() {
+    if (!S.versions.length) { RED.notify("Create a version first", "warning"); return; }
+    if (!S.agents.length) { RED.notify("No agents", "warning"); return; }
+    var vsel = el("select");
+    S.versions.forEach(function (v) { vsel.append(el("option", "", titleOf(v)).val(v.id)); });
+    var checks = {};
+    var list = el("div");
+    S.agents.forEach(function (a) {
+      var cb = $("<input type='checkbox'>").css({ width: "auto", margin: "0 6px 0 0" });
+      checks[a.id] = cb;
+      var row = el("label", "enb-row").css({ display: "flex", fontWeight: "normal" }).append(cb).append(el("span", "enb-grow", a.title || a.identifier || a.id));
+      row.append(a.hasPlugin ? badge("plugin", "good") : badge("no plugin", "bad"));
+      list.append(row);
+    });
+    var warn = el("div", "enb-warn", "Some selected agents have no plugin: the flow is deployed there, but its credentials will NOT be delivered.").hide();
+    function upd() {
+      warn.toggle(S.agents.some(function (a) { return !a.hasPlugin && checks[a.id].prop("checked"); }));
+    }
+    list.on("change", "input", upd);
+    var progress = el("div");
+    var msg = el("div");
+    var stopPoll = null;
+    var c = el("div").append(el("div", "enb-row").append(vsel)).append(list).append(warn).append(msg).append(progress);
+    var d = dialog("Deploy to agents", c, [
+      { text: "close", click: function (dd) { dd.dialog("close"); } },
+      { text: "deploy", guard: true, click: function () {
+        msg.empty();
+        var ids = Object.keys(checks).filter(function (k) { return checks[k].prop("checked"); });
+        if (!ids.length) { msg.append(errLine("Select at least one agent")); return; }
+        api("POST", "deploy", { versionId: vsel.val(), agentIds: ids }).done(function (r) {
+          list.find("input").prop("disabled", true);
+          stopPoll = pollJob(r.jobId, function (j, e) {
+            progress.empty();
+            if (!j) { progress.append(errLine("Lost track of the job: " + e)); return; }
+            var kind = j.state === "done" ? "enb-ok" : (j.state === "failed" ? "enb-err" : "");
+            progress.append(el("div", kind, JOB_TEXT[j.state] || j.state));
+            var t = el("table");
+            Object.keys(j.perAgent || {}).forEach(function (aid) {
+              var ag = S.agents.filter(function (a) { return a.id === aid; })[0];
+              var p = j.perAgent[aid];
+              t.append(el("tr").append(el("td", "", ag ? (ag.title || ag.identifier || aid) : aid))
+                .append(el("td").append(badge("deploy: " + p.deploy, p.deploy === "done" ? "good" : (p.deploy === "pending" ? "" : "bad"))))
+                .append(el("td").append(credBadge(p.cred))));
+            });
+            progress.append(t);
+            if (j.state === "done" || j.state === "incomplete" || j.state === "failed") list.find("input").prop("disabled", false);
+          }, function (j) { return j.state === "done" || j.state === "incomplete" || j.state === "failed"; });
+        }).fail(function (x) { msg.append(errLine(errMsg(x))); });
+      } }
+    ], { width: 560, onclose: function () { /* polling continues in background; it ends on its own */ } });
+    return d;
+  }
+
+  function installDialog(a) {
+    var out = el("div", "", "Installing the plugin on this agent deploys an installer file and restarts Node-RED there. Continue?");
+    var status = el("div");
+    var dlg = dialog("Install plugin: " + (a.title || a.identifier || a.id), el("div").append(out).append(status), [
+      { text: "close", click: function (d) { d.dialog("close"); } },
+      { text: "install", guard: true, click: function (d) {
+        api("POST", "agents/" + encodeURIComponent(a.id) + "/install").done(function (r) {
+          out.text("Install in progress. This can take several minutes.");
+          pollJob(r.jobId, function (j, e) {
+            status.empty();
+            if (!j) { status.append(errLine("Lost track of the job: " + e)); return; }
+            var kind = j.state === "done" ? "enb-ok" : (j.state === "failed" ? "enb-err" : "");
+            status.append(el("div", kind, "state: " + j.state));
+            if (j.detail) status.append(el("div", "enb-sub", j.detail));
+          }, function (j) { return j.state === "done" || j.state === "failed"; });
+        }).fail(function (x) { status.append(errLine(errMsg(x))); });
+      } }
+    ]);
+    return dlg;
+  }
+
+  // ---------- per-device values ----------
+  function credNodes() {
+    var res = [];
+    RED.nodes.createCompleteNodeSet({ credentials: false }).forEach(function (n) {
+      var t;
+      try { t = RED.nodes.getType(n.type); } catch (e) { t = null; }
+      if (t && t.credentials && Object.keys(t.credentials).length) {
+        res.push({ id: n.id, type: n.type, name: n.name || n.label || "", defs: t.credentials });
+      }
+    });
+    return res;
+  }
+
+  function overridesDialog(a) {
+    var nodes = credNodes();
+    var body = el("div", "", "loading...");
+    var touched = {}; // nodeId -> field -> string|null
+    var c = el("div").append(body);
+    var dlg = dialog("Values for this device: " + (a.title || a.identifier || a.id), c, [
+      { text: "close", click: function (d) { d.dialog("close"); } },
+      { text: "save", guard: true, click: function (d) {
+        var values = {};
+        Object.keys(touched).forEach(function (nid) {
+          Object.keys(touched[nid]).forEach(function (f) {
+            (values[nid] = values[nid] || {})[f] = touched[nid][f];
+          });
+        });
+        if (!Object.keys(values).length) { d.dialog("close"); return; }
+        api("PUT", "agents/" + encodeURIComponent(a.id) + "/overrides", { values: values }).done(function () {
+          d.dialog("close"); RED.notify("Device values saved", { type: "success", timeout: 2000 }); refresh();
+        }).fail(function (x) { body.prepend(errLine(errMsg(x))); });
+      } }
+    ], { width: 560 });
+    if (!nodes.length) { body.text("No nodes in this flow have credential fields."); return; }
+    api("POST", "agents/" + encodeURIComponent(a.id) + "/overrides/fields", { nodes: nodes }).done(function (r) {
+      body.empty();
+      var fields = (r && r.fields) || [];
+      if (!fields.length) { body.text("No credential fields."); return; }
+      body.append(el("div", "enb-sub", "Values are never shown. Leave a field empty to keep it unchanged; \"clear\" removes the device value."));
+      var t = el("table");
+      fields.forEach(function (f) {
+        var input = el("input").attr({ type: f.isPassword ? "password" : "text", autocomplete: "off", placeholder: "new value" });
+        var state = f.set ? badge("set", "good") : badge("unset", "");
+        var cleared = false;
+        function mark(v) {
+          (touched[f.nodeId] = touched[f.nodeId] || {})[f.field] = v;
+        }
+        input.on("input", function () {
+          if (input.val() === "") { if (!cleared && touched[f.nodeId]) delete touched[f.nodeId][f.field]; return; }
+          cleared = false; clearBtn.removeClass("primary"); mark(input.val());
+        });
+        var clearBtn = btn("clear", "", function () {
+          cleared = !cleared;
+          clearBtn.toggleClass("primary", cleared);
+          if (cleared) { input.val(""); mark(null); }
+          else if (touched[f.nodeId]) delete touched[f.nodeId][f.field];
+        });
+        if (!f.set) clearBtn.hide();
+        t.append(el("tr")
+          .append(el("td").append(el("div", "", f.nodeName || f.nodeId)).append(el("div", "enb-sub", f.type + " / " + f.field)))
+          .append(el("td").append(state))
+          .append(el("td").append(input))
+          .append(el("td").append(clearBtn)));
+      });
+      body.append(t); dlg.recenter();
+    }).fail(function (x) { body.empty().append(errLine(errMsg(x))); });
+    return dlg;
+  }
+
+  // ---------- registration ----------
+  RED.plugins.registerPlugin("enebular", {
+    type: "enebular-sidebar",
+    onadd: function () {
+      root = el("div", "enb-root");
+      RED.sidebar.addTab({
+        id: "enebular",
+        label: "enebular",
+        name: "enebular",
+        iconClass: "fa fa-cloud",
+        content: root,
+        onchange: function () { if (!isBusy()) refresh(); }
+      });
+      RED.events.on("deploy", onDeploy);
+      try {
+        var w = sessionStorage.getItem("enebular.warnings");
+        if (w) {
+          sessionStorage.removeItem("enebular.warnings");
+          JSON.parse(w).forEach(function (m) { RED.notify("enebular: " + m, "warning"); });
+        }
+      } catch (e) { /* ignore */ }
+      refresh();
+    }
+  });
+})();
+</script>

@@ -35,7 +35,7 @@ A Node-RED plugin that bridges stock Node-RED with the enebular IoT platform (de
   ```
 
 ### 手元への導入
-npm にはまだ公開していません。tarball から入れます。
+npm にはまだ公開していません。tarball から入れます（`node-red` には依存しないので、2つ目の Node-RED は入りません。対応する版は `package.json` の `node-red.version`（`>=4.0.0`）で示しています）。
 
 ```sh
 git clone <this repo> && cd node-red-plugin-enebular
@@ -46,12 +46,18 @@ node-red                                          # 再起動
 
 ### 使い方
 1. サイドバーの「enebular」タブでメールアドレスとパスワードを入れて「log in」し、プロジェクトを選ぶ。
-2. フロー一覧から「open」。手元のフローは全体が置き換わります（前のフローは `.enebular/backups/` に保存）。
+2. フロー一覧から「open」。手元のフローは全体が置き換わります（前のフローは `.enebular/backups/` に平文の JSON で保存。`GET /flows` の中身なのでクレデンシャルは含みません）。「restore previous flows」で最新のバックアップに戻せます（全体デプロイ。enebular のフローとの結び付きは外れます）。
 3. 普通に編集して Node-RED の「デプロイ」→ enebular に保存されます。クレデンシャルは enebular に送られません。
 4. バージョンの「create」（タイトルは30文字まで。enebular の制限）。
 5. agent 一覧で、プラグインのない agent に「install」。インストーラ（ファイルアセット）を配信し、`install-ok` と公開鍵（`pubkey`）を確かめ、指紋を表示します。ファイルアセットは成功・失敗にかかわらず削除します。
+   - **導入の最後に、環境変数を変えて agent の Node-RED を再起動させます。agent がこの変更で再起動するのはフローが動いているときだけです。** フローが動いていない agent では、先に何かフローを配信してから「install」してください。
 6. 必要なら「device values」で、その agent だけのパスワードなどを入れる。
 7. バージョンと agent を選んで「deploy」。配信のあと、クレデンシャルを暗号化して受け渡します。
+8. agent の鍵が変わると（再導入など）赤い「key changed」と、固定済みの指紋・今の指紋が出ます。その agent にはクレデンシャルを送りません。理由が分かっていれば「forget key」で両方の指紋を確かめてから固定済みの鍵を消すと、次の更新で今の鍵を固定します。
+- プロジェクトを切り替えると、開いていたフローとの結び付きは外れます。
+
+### 途中で止まったときの後始末
+インストーラのファイルアセット、`NRPE_PLUGIN_CRED`、`NRPE_PLUGIN_RESTART` は、作る**前に** `.enebular/pending-cleanup.json`（平文。ID と変数名だけで秘密は含みません）に記録し、片付けが済んだら消します。手元の Node-RED が作業の途中で止まった場合は、起動（またはログイン）後に enebular を使う最初の要求のときに、共有キューを通して片付けます（`NRPE_PLUGIN=1` は残し、環境変数の一式を空にしません）。結果は Node-RED のログ（`[enebular] cleanup: ...`）に出ます。失敗したものは記録を残し、1分後以降の次の要求でやり直します。
 
 ### 環境変数（agent）
 - `NRPE_PLUGIN=1` … 目印。常に残します（環境変数の一式を空にしないため）。
@@ -62,8 +68,9 @@ node-red                                          # 再起動
 ### 注意（デモでの割り切り）
 - このプラグインは enebular の **内部 API** を使い、すべての要求に `x-source: enebular-webui` を付けて **enebular の Web 画面になりすまして** います。公式に認められた使い方ではありません。デモ用のプロジェクトだけで使ってください。
 - agent の状態（`install-ok`、`pubkey`、`cred-ack`）は agent のログでしか確かめられません。enebular のログは 30〜60 秒遅れて届き、**行が欠けることがあります**（通しの確認で実際に起きました。`docs/e2e-results.md`）。導入の完了はファイル配信の状態でも確かめますが、`pubkey` と `cred-ack` はログだけが頼りです。`cred-ack` が届かなかった場合も、時間切れでクレデンシャルの環境変数は必ず消します（機器側にはすでに保存されていることが多いです）。
+- agent 一覧の API（`GET .../execution-environment/agent`）が返すのは `id`、`deviceId`、`identifier`、`connectionId`、`title` だけです（確認済み）。接続状態や今のフローは含まれないため、一覧には出していません。
 - agent の Node-RED は純正 5.0.9 に入れ替わります。enebular 独自のノード（`@uhuru/enebular-ai-contrib` など）や、最初から入っていた firebase・pubnub・pi-gpio などのノードは引き継ぎません。
-- 元に戻すには、機器で `installer/rollback.sh` を agent の実行ユーザーで実行し、agent を再起動します（`sudo -u enebular bash rollback.sh && sudo systemctl restart enebular-agent-enebular`）。スクリプトは **`node_modules` を含むバックアップのうち最も古いもの**（`node-red/.enebular-backup-*`）を選びます。失敗した実行のバックアップには `node_modules` がないためです。今の実行環境は消さずに `node-red/.enebular-rolledback-*` へ移します。詳しくは `docs/e2e-results.md`。
+- 元に戻すには、機器で `installer/rollback.sh` を agent の実行ユーザーで実行し、agent を再起動します（`sudo -u enebular bash rollback.sh && sudo systemctl restart enebular-agent-enebular`）。スクリプトは **`node_modules` を含むバックアップのうち最も古いもの**（`node-red/.enebular-backup-*`）を選びます。失敗した実行のバックアップには `node_modules` がないためです。今の実行環境は消さずに `node-red/.enebular-rolledback-*` へ移します。使ったバックアップは `node-red/.enebular-restored-*` に名前を変えます。今の `node-red/package.json` が `node-red-plugin-enebular` に依存していなければ（すでに戻した後など）「`rollback-fail not a plugin runtime`」で何もせずに止まるので、2回実行しても安全です。詳しくは `docs/e2e-results.md`。
 
 ### enebular への提案
 1. 外部ツール向けの正式な API（API キー、または専用の `x-source`）。
@@ -103,7 +110,7 @@ node-red                                          # 再起動
   ```
 
 ### Install (local)
-The plugin is not on npm yet, so install it from a tarball:
+The plugin is not on npm yet, so install it from a tarball. It does not depend on `node-red`, so no second Node-RED is installed; the supported range is declared as `node-red.version` (`>=4.0.0`) in `package.json`:
 
 ```sh
 git clone <this repo> && cd node-red-plugin-enebular
@@ -114,12 +121,18 @@ node-red                                          # restart
 
 ### Usage
 1. In the "enebular" sidebar tab, "log in" with your email and password, then pick a project.
-2. "open" a flow. This replaces all local flows; the previous flows are backed up in `.enebular/backups/`.
+2. "open" a flow. This replaces all local flows; the previous flows are backed up in `.enebular/backups/` as plain JSON (they come from `GET /flows`, so they hold no credentials). "restore previous flows" puts the newest backup back (full deploy) and unbinds the enebular flow.
 3. Edit as usual and use Node-RED's own "Deploy". The flow is saved to enebular; credentials are never sent there.
 4. "create" a version. Titles are limited to 30 characters by enebular.
 5. In the agent list, click "install" on an agent without the plugin. The installer is deployed as a file asset. The plugin confirms `install-ok` and the agent's `pubkey`, then shows the key fingerprint. The file asset is deleted whether the install succeeds or fails.
+   - **The install ends by restarting the agent's Node-RED through an env change, and the agent honours that change only while a flow is running.** On an agent with no running flow, deploy any flow first, then click "install".
 6. Optionally, enter per-device values ("device values") for that agent.
 7. Pick a version and agents, then "deploy". Credentials are handed over, encrypted, after the deploy.
+8. When an agent's key changes (for example after a reinstall), the agent shows a red "key changed" badge with the pinned and the current fingerprint, and credentials are not delivered to it. If you know why it changed, "forget key" shows both fingerprints for confirmation and removes the pinned key; the next refresh pins the current one.
+- Switching to another project unbinds the open flow.
+
+### Cleanup after an interrupted job
+The installer asset, `NRPE_PLUGIN_CRED` and `NRPE_PLUGIN_RESTART` are recorded in `.enebular/pending-cleanup.json` **before** they are created (plain JSON with ids and variable names only, no secrets), and each record is cleared once its cleanup succeeded. If the local Node-RED stops mid-job, the first request that talks to enebular after the restart (or after a login) sweeps the records through the shared queue: the asset is deleted and the variables are removed, keeping `NRPE_PLUGIN=1` so the env set is never empty. The outcome goes to the Node-RED log (`[enebular] cleanup: ...`); failed items keep their record and are retried on a later request, at most once a minute.
 
 ### Agent env variables
 - `NRPE_PLUGIN=1` marks an agent with the plugin. It is always kept, so the env set is never empty.
@@ -130,8 +143,9 @@ node-red                                          # restart
 ### Caveats (demo trade-offs)
 - The plugin uses enebular's **internal API**. Every request carries `x-source: enebular-webui`, which **impersonates the enebular web UI**. This is not an officially supported use. Use it with a demo project only.
 - Agent state (`install-ok`, `pubkey`, `cred-ack`) is visible only through agent logs. enebular delivers them 30–60 s late and **can drop lines**; this happened during the e2e run (see `docs/e2e-results.md`). Install completion is also confirmed from the file-deploy status, but `pubkey` and `cred-ack` depend on logs alone. When a `cred-ack` never arrives, the credential env variable is still removed after the timeout; by then the device usually has stored the credentials already.
+- The agent list API (`GET .../execution-environment/agent`) returns only `id`, `deviceId`, `identifier`, `connectionId` and `title` (verified), with no connection status or current flow, so the agent rows show neither.
 - The agent's Node-RED becomes stock 5.0.9. enebular-specific nodes (such as `@uhuru/enebular-ai-contrib`) and the preinstalled firebase, pubnub and pi-gpio nodes are not carried over.
-- To roll back, run `installer/rollback.sh` on the device as the agent run user, then restart the agent: `sudo -u enebular bash rollback.sh && sudo systemctl restart enebular-agent-enebular`. The script picks **the oldest `node-red/.enebular-backup-*` that contains `node_modules`**, because backups from failed runs have none. It moves the live runtime aside into `node-red/.enebular-rolledback-*` instead of deleting it. Details are in `docs/e2e-results.md`.
+- To roll back, run `installer/rollback.sh` on the device as the agent run user, then restart the agent: `sudo -u enebular bash rollback.sh && sudo systemctl restart enebular-agent-enebular`. The script picks **the oldest `node-red/.enebular-backup-*` that contains `node_modules`**, because backups from failed runs have none. It moves the live runtime aside into `node-red/.enebular-rolledback-*` instead of deleting it, and renames the backup it used to `node-red/.enebular-restored-*`. It refuses with `rollback-fail not a plugin runtime` and changes nothing when the live `node-red/package.json` does not depend on `node-red-plugin-enebular` (for example after a rollback), so running it twice is safe. Details are in `docs/e2e-results.md`.
 
 ### Proposals for enebular
 1. An official API for external tools (API keys or a dedicated `x-source`).

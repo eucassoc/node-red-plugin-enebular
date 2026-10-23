@@ -105,6 +105,12 @@ describe("fieldLabelFromTemplate edge cases", () => {
     const tr = (k: string) => (k === "node-red:x.t" ? "Fish &amp;lt; Chips" : k);
     expect(fieldLabel(`<label for="node-input-a">&amp;amp; <span data-i18n="x.t"></span></label>`, "a", tr, "node-red")).toBe("&amp; Fish &lt; Chips");
   });
+  it("a \\u0001 in the template cannot forge a token (it is stripped; a missing piece is empty)", () => {
+    const tpl = `<label for="node-input-a">A\u00010\u0001B <span data-i18n="x.t"></span>\u00019\u0001</label>`;
+    const tr = (k: string) => (k === "node-red:x.t" ? "T" : k);
+    expect(fieldLabel(tpl, "a", tr, "node-red")).toBe("A0B T 9");
+    expect(html).toContain('pieces[Number(i)] ?? ""');
+  });
   it("[append] / [prepend] add the translation to the existing text; [title] is an attribute and not text", () => {
     const tr = (k: string) => ({ "node-red:x.suffix": " (secret)", "node-red:x.prefix": "My ", "node-red:x.tip": "TIP" } as Record<string, string>)[k] ?? k;
     expect(fieldLabel(`<label for="node-input-a"><span data-i18n="[append]x.suffix">Token</span></label>`, "a", tr, "node-red")).toBe("Token (secret)");

@@ -801,6 +801,7 @@
     if (typeof html !== "string" || !key) return "";
     var ek = String(key).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     var re = new RegExp("<label\\b([^>]*\\bfor\\s*=\\s*[\"']node-(?:config-)?input-" + ek + "[\"'][^>]*)>([\\s\\S]*?)</label>", "i");
+    html = html.replace(/\u0001/g, ""); // \u0001 delimits the tokens below: it cannot come from the template
     var m = re.exec(html);
     if (!m) return "";
     function clean(x) {
@@ -847,7 +848,7 @@
       pieces.push(apply(spec, clean(content)));
       return " \u0001" + (pieces.length - 1) + "\u0001 ";
     });
-    var text = clean(inner).replace(/\u0001(\d+)\u0001/g, function (_all, i) { return pieces[Number(i)]; });
+    var text = clean(inner).replace(/\u0001(\d+)\u0001/g, function (_all, i) { return pieces[Number(i)] ?? ""; });
     if (openTag) text = apply(openTag[1], text);
     return text.replace(/\s+/g, " ").trim().replace(/\s*[:：]$/, "").trim();
   }

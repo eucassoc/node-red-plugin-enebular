@@ -144,6 +144,7 @@ export function bootAgent(o: BootOpts): void {
     const owners = meta.readJson<Record<string, string>>(OWNERS_FILE) ?? {};
     if (received) for (const n of [...received.keep, ...removals]) if (!UNSAFE.has(n)) owners[n] = received.flowId; // this bundle takes the ids over
     const fromVault: Creds = {};
+    let vaultReadFailed = false; // a vault entry that cannot be read may hold ids we would wrongly forget
     const vaultIds = new Set<string>(); // every node id any flow's vault entry holds (for pruning the owners)
     for (const f of store.list("credentials")) {
       if (!f.endsWith(".json")) continue;
@@ -160,6 +161,7 @@ export function bootAgent(o: BootOpts): void {
         try { raw = JSON.parse(readFileSync(join(o.userDir, ".enebular", "credentials", f), "utf8")); } catch { raw = undefined; }
         if (raw === undefined || hasEnc(raw)) {
           out(`error cannot decrypt stored credentials for ${flowId}`);
+          vaultReadFailed = true;
           continue;
         }
         const plain = new Vault(new LocalStore(o.userDir, false)).getShared(flowId);
@@ -177,7 +179,7 @@ export function bootAgent(o: BootOpts): void {
       }
     }
     // An owner entry whose id is in neither the flow file nor any vault entry has nothing left to protect: forget it.
-    {
+    if (!vaultReadFailed) {
       const persisted = meta.readJson<Record<string, string>>(OWNERS_FILE) ?? {};
       const pruned = Object.fromEntries(Object.entries(persisted).filter(([n]) => ids.has(n) || vaultIds.has(n)));
       if (Object.keys(pruned).length !== Object.keys(persisted).length) meta.writeJson(OWNERS_FILE, pruned);

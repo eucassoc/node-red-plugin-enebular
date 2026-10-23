@@ -312,7 +312,12 @@ export class Handoff {
       await putAgentEnv(c, pid, agentId, { ...agent.envVariables, [ENV_MARK]: "1", [ENV_CRED]: bundle });
     } catch (putErr) {
       // The PUT may have been applied although it threw: the device may hold the secrets, so a later empty deploy must clear them.
-      if (nonEmpty) this.markHandedOff(flowId, agentId, true);
+      if (nonEmpty) {
+        this.markHandedOff(flowId, agentId, true);
+        // This send is the newest for the pair now: an older clear's late ack must not unmark it.
+        this.latest.set(pairKey, sentAt);
+        this.chains.get(pairKey)?.abort("superseded");
+      }
       try {
         await this.removeCred(pid, agentId);
         this.pending?.remove(rec);

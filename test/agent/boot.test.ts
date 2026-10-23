@@ -245,6 +245,17 @@ describe("bootAgent", () => {
     expect(readCred()).toEqual({ n2: { user: "good" } });
   });
 
+  it("owners are NOT pruned in a boot where a vault entry could not be read (its ids may still matter)", () => {
+    writeFlows(["n1"]);
+    boot();
+    new Vault(new LocalStore(dir, "other-secret")).setShared("BAD", { n9: { user: "x" } }); // unreadable with SECRET
+    writeFileSync(join(dir, ".enebular/agent-owners.json"), JSON.stringify({ n1: "F1", n9: "F1", gone: "F1" }));
+    lines = [];
+    boot();
+    expect(lines).toContain(P + "error cannot decrypt stored credentials for BAD");
+    expect(JSON.parse(readFileSync(join(dir, ".enebular/agent-owners.json"), "utf8"))).toEqual({ n1: "F1", n9: "F1", gone: "F1" });
+  });
+
   it("plain vault file written before the secret was known is re-sealed", () => {
     writeFlows(["n1"]);
     boot({}, undefined);

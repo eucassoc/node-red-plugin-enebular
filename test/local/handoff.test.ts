@@ -352,7 +352,7 @@ describe("Handoff", () => {
       await h2.idle();
       expect(ev).toEqual(["scheduled", "giveup"]);
     });
-    it("a send whose PUT fails does not supersede the older chain or the latest record", async () => {
+    it("a failing EMPTY-bundle PUT does not supersede the older chain or the latest record", async () => {
       const o: any = { dir, ackMode: "never", failPut: [] as number[] };
       const w = world(o);
       await ready(w);
@@ -362,7 +362,8 @@ describe("Handoff", () => {
       const h2 = new Handoff(w.session, w.vault, w.keys, { ...w.hopts, sleep: async (ms: number) => { w.clock.t += ms; if (ms >= 120_000) await gate; } });
       const first = hooksFor();
       expect(await h2.send("F1", "A1", first.hooks)).toBe("timeout"); // PUT 1 (send) and 2 (removal)
-      o.failPut = [3]; // the next send's PUT fails
+      w.vault.setShared("F1", {}); // the next send is an empty clear
+      o.failPut = [3]; // its PUT fails
       await expect(h2.send("F1", "A1")).rejects.toThrow();
       release();
       await h2.idle();
@@ -378,6 +379,33 @@ describe("Handoff", () => {
       w.vault.setShared("F1", {});
       expect(await w.handoff.send("F1", "A1")).toBe("timeout");
       expect(w.handoff.wasHandedOff("F1", "A1")).toBe(true);
+    });
+    it("a throwing non-empty PUT supersedes an older clear whose recheck is running: its late ack cannot unmark the pair", async () => {
+      const o: any = { dir, ackMode: "match", failPut: [] as number[] };
+      const w = world(o);
+      await ready(w);
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      const h2 = new Handoff(w.session, w.vault, w.keys, { ...w.hopts, sleep: async (ms: number) => { w.clock.t += ms; if (ms >= 120_000) await gate; } });
+      w.vault.setShared("F1", { n1: { password: "x" } });
+      expect(await h2.send("F1", "A1")).toBe("acked");
+      expect(h2.wasHandedOff("F1", "A1")).toBe(true);
+      // an empty clear times out (its ack is only lost) and its recheck is waiting
+      w.vault.setShared("F1", {});
+      o.ackMode = "never";
+      const clear = hooksFor();
+      expect(await h2.send("F1", "A1", clear.hooks)).toBe("timeout");
+      // a non-empty send whose PUT throws (it may have been applied)
+      w.vault.setShared("F1", { n1: { password: "y" } });
+      o.failPut = [w.state.putCount + 1];
+      await expect(h2.send("F1", "A1")).rejects.toThrow();
+      expect(h2.wasHandedOff("F1", "A1")).toBe(true);
+      // the old chain now wakes: it is superseded and may not touch the record (even though the ack is in the log)
+      o.ackMode = "match";
+      release();
+      await h2.idle();
+      expect(clear.ev).toEqual(["scheduled", "superseded"]);
+      expect(h2.wasHandedOff("F1", "A1")).toBe(true);
     });
     it("a first PUT that throws after a non-empty bundle still marks the pair as handed off (it may have been applied); an empty bundle does not", async () => {
       const w = world({ dir, ackMode: "match", failPut: [1] });

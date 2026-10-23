@@ -58,6 +58,9 @@ describe("install.sh", () => {
     expect(readFileSync(join(nr(), "node_modules/.bin/node-red"), "utf8")).toBe("NEW\n");
     const settings = readFileSync(join(nr(), ".node-red-config/settings.js"), "utf8");
     expect(settings).toContain("userDir: __dirname");
+    // the agent deploys flows to .node-red-config/flows.json (original settings.js: flowFile: 'flows.json'); without it
+    // Node-RED would use flows_<hostname>.json and run no deployed flow (found on a real agent)
+    expect(settings).toContain('flowFile: "flows.json"');
     expect(settings).toContain("httpAdminRoot: false");
     expect(settings).toContain('enebular: { role: "agent" }');
     expect(JSON.parse(readFileSync(join(nr(), "package.json"), "utf8"))).toEqual({

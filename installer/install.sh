@@ -116,7 +116,7 @@ STEP="settings"
 mkdir -p "$CFG"
 rm -f "$CFG/settings.js"
 cat > "$CFG/settings.js" <<'JS'
-module.exports = { userDir: __dirname, httpAdminRoot: false, enebular: { role: "agent" }, logging: { console: { level: "info" } } }
+module.exports = { userDir: __dirname, flowFile: "flows.json", httpAdminRoot: false, enebular: { role: "agent" }, logging: { console: { level: "info" } } }
 JS
 
 # 6. Done. Announce success first; the cleanup after it is best-effort. All backups are kept

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Node } from "../enebular/api";
 
@@ -20,4 +21,15 @@ export function sameFlow(a: Node[], b: Node[]): boolean {
     if (!o || !isDeepStrictEqual(n, o)) return false;
   }
   return true;
+}
+
+function canonical(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, x]) => [k, canonical(x)]));
+  return v;
+}
+/** Hash of a flow under the same normalization as sameFlow: credentials removed, nodes ordered by id, keys sorted. */
+export function flowHash(flow: Node[]): string {
+  const nodes = stripCredentials(flow).slice().sort((a, b) => (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0));
+  return createHash("sha256").update(JSON.stringify(canonical(nodes))).digest("hex");
 }

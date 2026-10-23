@@ -173,3 +173,94 @@ describe("FlowService.ensureCurrentVersion (deploy-current)", () => {
     expect(w.vault.getShared("F1")).toEqual({});
   });
 });
+
+import { ConflictError } from "../../src/local/flows";
+import { flowHash } from "../../src/flow/sanitize";
+
+describe("conflict detection (baseline per flow)", () => {
+  function world() {
+    const state = { remote: [{ id: "a", type: "t", z: 1 }] as any[] };
+    const f = fakeFetch((c: Call) => {
+      if (c.url.endsWith("/auth/login")) return { status: 200, body: { token: "T" } };
+      if (c.method === "GET" && /\/flows\/F1$/.test(c.url)) return { status: 200, body: { assetItem: { sourceCode: { flow: state.remote, packages: {}, credentialIds: [] } } } };
+      if (c.method === "PUT" && c.url.endsWith("/flows/F1/source")) { state.remote = (c.body as any).flow; return { status: 200, body: {} }; }
+      if (c.method === "GET" && /\/versions/.test(c.url)) return { status: 200, body: { items: [], pageCount: 1 } };
+      if (c.method === "POST" && c.url.endsWith("/versions")) return { status: 200, body: { id: "VNEW" } };
+      return { status: 404, body: {} };
+    });
+    const store = new LocalStore(dir, "sec");
+    const plain = new LocalStore(dir, false);
+    const session = new Session(store, f.fetchImpl);
+    const vault = new Vault(store);
+    const mk = () => new FlowService(session, vault, new SerialQueue(), plain);
+    return { f, state, session, plain, mk, svc: mk() };
+  }
+  const ready = async (w: ReturnType<typeof world>) => { await w.session.login("a@b.c", "pw"); w.session.setProject("P1"); };
+  const puts = (w: ReturnType<typeof world>) => w.f.calls.filter((c) => c.method === "PUT");
+  const mine = [{ id: "a", type: "t", z: 1 }, { id: "b", type: "u" }];
+  const theirs = [{ id: "a", type: "t", z: 2 }];
+  const none = () => undefined;
+
+  it("hash ignores credentials and node order", () => {
+    expect(flowHash([{ id: "b", type: "u", credentials: { p: 1 } }, { id: "a", type: "t" }])).toBe(flowHash([{ id: "a", type: "t" }, { id: "b", type: "u" }]));
+    expect(flowHash([{ id: "a", type: "t", z: 1 }])).not.toBe(flowHash([{ id: "a", type: "t", z: 2 }]));
+  });
+  it("a normal save (remote unchanged since the baseline) goes through and moves the baseline", async () => {
+    const w = world(); await ready(w);
+    w.svc.setBaseline("F1", w.state.remote);
+    await w.svc.save("F1", mine, {}, none);
+    expect(puts(w)).toHaveLength(1);
+    expect(w.svc.baseline("F1")).toBe(flowHash(mine));
+  });
+  it("a conflict (someone else saved) is detected before the PUT: ConflictError, no PUT, baseline kept", async () => {
+    const w = world(); await ready(w);
+    w.svc.setBaseline("F1", w.state.remote);
+    const before = w.svc.baseline("F1");
+    w.state.remote = theirs;
+    await expect(w.svc.save("F1", mine, {}, none)).rejects.toBeInstanceOf(ConflictError);
+    expect(puts(w)).toEqual([]);
+    expect(w.svc.baseline("F1")).toBe(before);
+  });
+  it("force overwrites", async () => {
+    const w = world(); await ready(w);
+    w.svc.setBaseline("F1", w.state.remote);
+    w.state.remote = theirs;
+    await w.svc.save("F1", mine, {}, none, true);
+    expect(puts(w)).toHaveLength(1);
+    expect(w.state.remote).toEqual(mine);
+    expect(w.svc.baseline("F1")).toBe(flowHash(mine));
+  });
+  it("remote equal to local passes without a conflict and the baseline follows", async () => {
+    const w = world(); await ready(w);
+    w.svc.setBaseline("F1", [{ id: "a", type: "t", z: 0 }]);
+    w.state.remote = mine; // someone made the identical change
+    await w.svc.save("F1", mine, {}, none);
+    expect(w.svc.baseline("F1")).toBe(flowHash(mine));
+  });
+  it("no baseline yet (older install): the current remote becomes the baseline at the first save, which proceeds", async () => {
+    const w = world(); await ready(w);
+    const info: string[] = [];
+    const svc = new FlowService(w.session, new Vault(new LocalStore(dir, "sec")), new SerialQueue(), w.plain, (m) => info.push(m));
+    w.state.remote = theirs;
+    await svc.save("F1", mine, {}, none);
+    expect(puts(w)).toHaveLength(1);
+    expect(info.join()).toMatch(/no baseline/);
+  });
+  it("the baseline survives a service restart", async () => {
+    const w = world(); await ready(w);
+    w.svc.setBaseline("F1", w.state.remote);
+    const again = w.mk(); // new instance, same plain store
+    expect(again.baseline("F1")).toBe(w.svc.baseline("F1"));
+    w.state.remote = theirs;
+    await expect(again.save("F1", mine, {}, none)).rejects.toBeInstanceOf(ConflictError);
+  });
+  it("deploy-current: a conflict fails with ConflictError before any PUT, force saves", async () => {
+    const w = world(); await ready(w);
+    w.svc.setBaseline("F1", w.state.remote);
+    w.state.remote = theirs;
+    await expect(w.svc.ensureCurrentVersion("F1", mine, {}, none)).rejects.toBeInstanceOf(ConflictError);
+    expect(puts(w)).toEqual([]);
+    expect(await w.svc.ensureCurrentVersion("F1", mine, {}, none, new Date(), true)).toEqual({ versionId: "VNEW", created: true });
+    expect(puts(w)).toHaveLength(1);
+  });
+});

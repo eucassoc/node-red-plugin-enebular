@@ -190,6 +190,16 @@ describe("DeployService", () => {
     expect(job.error).toBe("could not save the flow to enebular: boom");
     expect(t.f.calls.some((c) => c.url.endsWith("/deploys/flow"))).toBe(false);
   });
+  it("deploy-current conflict: the job fails with the reason 'conflict' and deploys nothing", async () => {
+    const { ConflictError } = await import("../../src/local/flows");
+    const t = setup(() => deps());
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const job = await settle(t.svc, t.svc.startCurrent("F1", ["A"], async () => { throw new ConflictError(); }));
+    expect(job.state).toBe("failed");
+    expect(job.error).toBe("conflict");
+    expect(t.f.calls.some((c) => c.url.endsWith("/deploys/flow"))).toBe(false);
+  });
   it("failed deploy skips handoff for that agent", async () => {
     const t = setup((a) => deps(dep(a === "A" ? "fail" : "deployed")));
     await t.session.login("a@b.c", "pw");

@@ -19,8 +19,9 @@ const FLOW = [
   { id: "m1", type: "mqtt in", z: "t1", topic: "x", broker: "b1", x: 1, y: 1, wires: [[]] },
 ];
 
-type Fake = { url: string; puts: any[]; reqs: string[]; envPuts: any[]; agentEnv: Record<string, string>; close: () => Promise<void> };
+type Fake = { url: string; puts: any[]; reqs: string[]; envPuts: any[]; agentEnv: Record<string, string>; setRemote: (f: any[]) => void; close: () => Promise<void> };
 async function fakeEnebular(): Promise<Fake> {
+  let remote: any[] = FLOW;
   const puts: any[] = [];
   const reqs: string[] = [];
   const envPuts: any[] = [];
@@ -34,7 +35,7 @@ async function fakeEnebular(): Promise<Fake> {
       reqs.push(`${req.method} ${u}`);
       if (u.endsWith("/auth/login")) return send(200, { token: "TOK" });
       if (req.method === "GET" && u === "/projects/P1/flows/F1") {
-        return send(200, { assetItem: { sourceCode: { flow: FLOW, packages: {}, credentialIds: [] } } });
+        return send(200, { assetItem: { sourceCode: { flow: remote, packages: {}, credentialIds: [] } } });
       }
       if (req.method === "GET" && u === "/projects/P1/flows") return send(200, [{ id: "F1", title: "Demo" }]);
       if (req.method === "GET" && u === "/projects/P1/execution-environment/agent") return send(200, [{ id: "A1", title: "one" }, { id: "A2", title: "two" }]);
@@ -57,7 +58,7 @@ async function fakeEnebular(): Promise<Fake> {
   });
   await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
   const port = (srv.address() as { port: number }).port;
-  return { url: `http://127.0.0.1:${port}`, puts, reqs, envPuts, get agentEnv() { return state.agentEnv; }, close: () => new Promise((r) => { srv.close(() => r()); srv.closeAllConnections?.(); }) };
+  return { url: `http://127.0.0.1:${port}`, setRemote: (f: any[]) => { remote = f; }, puts, reqs, envPuts, get agentEnv() { return state.agentEnv; }, close: () => new Promise((r) => { srv.close(() => r()); srv.closeAllConnections?.(); }) };
 }
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -250,6 +251,20 @@ describe("local role", () => {
     expect(h.fake.puts.some((p) => p.version && /^Node-RED \d{4}-\d\d-\d\d \d\d:\d\d$/.test(p.version.title) && p.version.description === "deployed from Node-RED (node-red-plugin-enebular)")).toBe(true);
     expect(h.fake.puts.find((p) => p.deploy).deploy).toEqual({ assetId: "F1", assetVersionId: "VN", targetIds: ["A1"] });
     expect(h.fake.puts.some((p) => p.flow)).toBe(false); // no re-save: enebular already equals the deployed flows
+  }, 90_000);
+
+  it("save returns 409 {error:'conflict'} without a PUT when enebular changed since open; force:true overwrites", async () => {
+    const h = await boot();
+    await loggedInAndOpened(h); // baseline = the flow as opened
+    h.fake.setRemote([...FLOW, { id: "other", type: "tab", label: "someone else" }]);
+    const r = await h.call("POST", "/enebular/save", { flows: FLOW, packages: {} });
+    expect(r.status).toBe(409);
+    expect(r.json).toEqual({ error: "conflict" });
+    expect(h.fake.puts.filter((p) => p.flow)).toEqual([]);
+    const f = await h.call("POST", "/enebular/save", { flows: FLOW, packages: {}, force: true });
+    expect(f.status).toBe(200);
+    expect(h.fake.puts.filter((p) => p.flow)).toHaveLength(1);
+    expect(existsSync(join(h.userDir, ".enebular", "baselines.json"))).toBe(true);
   }, 90_000);
 
   it("save strips credentials", async () => {

@@ -1,7 +1,8 @@
 import * as api from "../enebular/api";
 import type { Node } from "../enebular/api";
 import { describeError } from "../enebular/client";
-import { sameFlow } from "../flow/sanitize";
+import { flowHash, sameFlow } from "../flow/sanitize";
+import type { LocalStore } from "../store/files";
 import type { SerialQueue } from "../ops/queue";
 import type { Vault, Creds } from "../store/vault";
 import type { Session } from "./session";
@@ -13,12 +14,38 @@ export function versionTitle(d: Date): string {
   return `Node-RED ${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
 }
 
+/** The enebular flow was changed by someone else since this editor last opened or saved it. */
+export class ConflictError extends Error {
+  constructor() {
+    super("conflict");
+    this.name = "ConflictError";
+  }
+}
+const BASELINES = "baselines.json";
+
 export class FlowService {
   constructor(
     private readonly s: Session,
     private readonly v: Vault,
     private readonly q: SerialQueue,
+    /** Plain store for baselines.json (flowId -> hash of the remote flow as last opened/saved here; no secrets). */
+    private readonly plain?: LocalStore,
+    private readonly info: (msg: string) => void = () => {},
   ) {}
+
+  private memo: Record<string, string> = {};
+  private baselines(): Record<string, string> {
+    return this.plain ? (this.plain.readJson<Record<string, string>>(BASELINES) ?? {}) : this.memo;
+  }
+  baseline(fid: string): string | undefined {
+    const b = this.baselines();
+    return Object.prototype.hasOwnProperty.call(b, fid) ? b[fid] : undefined;
+  }
+  /** Remembers `flow` (as it is on enebular now) as what this editor is based on. */
+  setBaseline(fid: string, flow: Node[]): void {
+    const b = { ...this.baselines(), [fid]: flowHash(flow) };
+    if (this.plain) this.plain.writeJson(BASELINES, b); else this.memo = b;
+  }
 
   private pid(): string {
     const p = this.s.config().projectId;
@@ -39,8 +66,9 @@ export class FlowService {
     flows: Node[],
     packages: Record<string, string>,
     credsOf: (id: string) => Record<string, unknown> | undefined,
+    force = false,
   ): Promise<void> {
-    return this.q.run(() => this.saveNow(fid, flows, packages, credsOf));
+    return this.q.run(() => this.saveNow(fid, flows, packages, credsOf, force));
   }
 
   /** The save itself, for callers already running inside the queue. */
@@ -49,9 +77,24 @@ export class FlowService {
     flows: Node[],
     packages: Record<string, string>,
     credsOf: (id: string) => Record<string, unknown> | undefined,
+    force = false,
+    known?: { flow: Node[] },
   ): Promise<void> {
+    // Conflict check before every PUT: someone else changed the enebular flow since our baseline, and it is not what we save anyway.
+    const remote = known ?? (await api.getFlow(this.s.client(), this.pid(), fid));
+    const base = this.baseline(fid);
+    if (!force) {
+      if (base === undefined) {
+        this.info(`no baseline for flow ${fid}: taking the current enebular flow as the baseline`);
+        this.setBaseline(fid, remote.flow);
+      } else if (flowHash(remote.flow) !== base) {
+        if (!sameFlow(remote.flow, flows)) throw new ConflictError();
+        this.setBaseline(fid, remote.flow); // someone made the identical change: nothing to lose
+      }
+    }
     // Ordering: remote PUT first, then local creds, so a failed PUT leaves the vault untouched.
     await api.putFlowSource(this.s.client(), this.pid(), fid, { flow: flows, packages });
+    this.setBaseline(fid, flows);
     this.syncCreds(fid, flows, credsOf);
   }
   private syncCreds(fid: string, flows: Node[], credsOf: (id: string) => Record<string, unknown> | undefined): void {
@@ -75,17 +118,20 @@ export class FlowService {
     packages: Record<string, string>,
     credsOf: (id: string) => Record<string, unknown> | undefined,
     now: Date = new Date(),
+    force = false,
   ): Promise<{ versionId: string; created: boolean }> {
     const c = this.s.client();
     const pid = this.pid();
     const remote = await api.getFlow(c, pid, fid);
     if (!sameFlow(remote.flow, local)) {
       try {
-        await this.saveNow(fid, local, packages, credsOf);
+        await this.saveNow(fid, local, packages, credsOf, force, remote);
       } catch (e) {
+        if (e instanceof ConflictError) throw e;
         throw new Error(`could not save the flow to enebular: ${describeError(e)}`);
       }
     } else {
+      this.setBaseline(fid, remote.flow);
       this.syncCreds(fid, local, credsOf);
     }
     const versions = await api.listAllVersions(c, pid, fid);

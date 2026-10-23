@@ -7,7 +7,7 @@ import { LocalStore } from "../store/files";
 import { Vault, type Creds } from "../store/vault";
 import { PendingCleanup } from "./cleanup";
 import { DeployService } from "./deploy";
-import { FlowService } from "./flows";
+import { ConflictError, FlowService } from "./flows";
 import { AgentKeys, Handoff } from "./handoff";
 import { InstallService } from "./install";
 import { Session } from "./session";
@@ -124,7 +124,7 @@ export function registerRoutes(RED: RED): void {
     const handoff = new Handoff(session, vault, keys, { warn, pending, plain });
     ctx = {
       store, plain, pending, session, vault, queue, keys,
-      flows: new FlowService(session, vault, queue),
+      flows: new FlowService(session, vault, queue, plain, (m) => RED.log.info(`[enebular] ${m}`)),
       deploy: new DeployService(session, queue, handoff),
       install: new InstallService(session, queue, { warn, pending }),
     };
@@ -201,6 +201,7 @@ export function registerRoutes(RED: RED): void {
         const msg = e instanceof Error ? e.message : String(e);
         if (e instanceof BadRequest) res.status(400).json({ error: msg });
         else if (e instanceof UnsupportedMediaType) res.status(415).json({ error: msg });
+        else if (e instanceof ConflictError) res.status(409).json({ error: "conflict" });
         else if (e instanceof EnebularHttpError) {
           const m = `enebular ${e.method} ${e.path} failed with ${e.status}`;
           RED.log.warn(`[enebular] ${m}`);
@@ -300,6 +301,7 @@ export function registerRoutes(RED: RED): void {
       if (r.status < 200 || r.status >= 300) throw new Error(`could not apply flows (HTTP ${r.status})`);
       // (4)
       x.session.setOpenFlow(flowId, title || flowId);
+      x.flows.setBaseline(flowId, flows);
       return { warnings };
     });
   });
@@ -328,7 +330,7 @@ export function registerRoutes(RED: RED): void {
     const pk = b.packages ?? {};
     if (!isObj(pk)) throw new BadRequest("packages must be an object");
     return x.flows
-      .save(openFlowId(x), b.flows as api.Node[], pk as Record<string, string>, (id) => RED.nodes.getCredentials(id))
+      .save(openFlowId(x), b.flows as api.Node[], pk as Record<string, string>, (id) => RED.nodes.getCredentials(id), b.force === true)
       .then(() => ({ ok: true }));
   });
 
@@ -460,7 +462,7 @@ export function registerRoutes(RED: RED): void {
       if (cur.status !== 200) throw new Error(`could not read the deployed flows (HTTP ${cur.status})`);
       const local = JSON.parse(cur.text) as api.Node[];
       if (!Array.isArray(local)) throw new Error("could not read the deployed flows");
-      return x.flows.ensureCurrentVersion(fid, local, pk as Record<string, string>, (nid) => RED.nodes.getCredentials(nid));
+      return x.flows.ensureCurrentVersion(fid, local, pk as Record<string, string>, (nid) => RED.nodes.getCredentials(nid), undefined, b.force === true);
     };
     return { jobId: x.deploy.startCurrent(fid, b.agentIds as string[], prepare) };
   });

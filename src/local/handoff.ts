@@ -140,6 +140,7 @@ export class AgentKeys {
 }
 
 export type HandoffResult = "acked" | "timeout" | "no-pubkey" | "key-changed";
+/** Per-agent credential state of a deploy job: pending (not started), sending, none (nothing to send), or a HandoffResult. */
 export type HandoffOpts = {
   warn?: Warn;
   /** Records NRPE_PLUGIN_CRED before it is sent, so a sweep removes it if this process stops mid-handoff. */
@@ -170,6 +171,13 @@ export class Handoff {
     this.pollMs = opts.pollMs ?? 15_000;
     this.now = opts.now ?? Date.now;
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  }
+
+  /** True when at least one node has a non-empty credential field for this agent (shared values with its overrides applied). */
+  hasCreds(flowId: string, agentId: string): boolean {
+    const creds = this.vault.resolveFor(flowId, agentId);
+    return Object.values(creds).some((fields) =>
+      Object.values(fields ?? {}).some((v) => v !== undefined && v !== null && v !== ""));
   }
 
   async send(flowId: string, agentId: string): Promise<HandoffResult> {

@@ -71,6 +71,7 @@ function setup(deploysFor: (aid: string, n: number) => unknown, opts: { failDepl
   const store = new LocalStore(dir, "sec");
   const session = new Session(store, f.fetchImpl);
   const vault = new Vault(store);
+  vault.setShared("F1", { n1: { password: "seed" } }); // a flow with credentials unless a test replaces it
   const clock = { t: 5_000 };
   const o = { timeoutMs: 60_000, pollMs: 1_000, now: () => clock.t, sleep: async (ms: number) => { clock.t += ms; } };
   const handoff = new Handoff(session, vault, new AgentKeys(store), o);
@@ -102,6 +103,44 @@ describe("DeployService", () => {
     expect(dc.body).toEqual({ assetId: "F1", assetVersionId: "V1", targetIds: ["A", "B"] });
     expect(t.envs.A).not.toHaveProperty("NRPE_PLUGIN_CRED");
     expect(t.envs.B).not.toHaveProperty("NRPE_PLUGIN_CRED");
+  });
+  it("a flow without credentials skips the handoff: cred none, job done, no env PUT, no pending record", async () => {
+    const t = setup((_a, n) => deps(dep(n < 2 ? "deploying" : "deployed")));
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    t.vault.setShared("F1", { n1: { password: "" } }); // empty values count as nothing
+    const job = await settle(t.svc, t.svc.start("F1", "V1", ["A", "B"]));
+    expect(job.state).toBe("done");
+    expect(job.perAgent.A).toEqual({ deploy: "done", cred: "none" });
+    expect(job.perAgent.B).toEqual({ deploy: "done", cred: "none" });
+    expect(t.f.calls.filter((c) => c.method === "PUT")).toEqual([]);
+    expect(t.f.calls.some((c) => c.url.endsWith("/logs"))).toBe(false); // not even a key lookup
+    expect(t.opened).toEqual({});
+  });
+  it("mixed: one agent has overrides, the other has nothing", async () => {
+    const t = setup((_a, n) => deps(dep(n < 2 ? "deploying" : "deployed")));
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    t.vault.setShared("F1", { n1: { password: "" } });
+    t.vault.setOverride("F1", "B", { n1: { password: "bee" } });
+    const job = await settle(t.svc, t.svc.start("F1", "V1", ["A", "B"]));
+    expect(job.state).toBe("done");
+    expect(job.perAgent.A.cred).toBe("none");
+    expect(job.perAgent.B.cred).toBe("acked");
+    expect(t.opened.A).toBeUndefined();
+    expect(t.opened.B.creds.n1.password).toBe("bee");
+    expect(t.f.calls.filter((c) => c.method === "PUT" && c.url.includes("/agent/A/"))).toEqual([]);
+  });
+  it("the cred state is sending while the handoff runs", async () => {
+    const t = setup((_a, n) => deps(dep(n < 2 ? "deploying" : "deployed")));
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    t.vault.setShared("F1", { n1: { password: "x" } });
+    const id = t.svc.start("F1", "V1", ["A"]);
+    const seen = new Set<string>();
+    for (let i = 0; i < 400 && !["done", "failed"].includes(t.svc.job(id)!.state); i++) { seen.add(t.svc.job(id)!.perAgent.A.cred); await new Promise((r) => setTimeout(r, 1)); }
+    expect(seen.has("pending")).toBe(true);
+    expect(t.svc.job(id)!.perAgent.A.cred).toBe("acked");
   });
   it("failed deploy skips handoff for that agent", async () => {
     const t = setup((a) => deps(dep(a === "A" ? "fail" : "deployed")));

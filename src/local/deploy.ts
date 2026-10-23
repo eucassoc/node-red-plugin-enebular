@@ -113,6 +113,9 @@ export class DeployService {
         const st = job.perAgent[a];
         if (st.deploy !== "done") { st.cred = "skipped"; bad = true; continue; }
         try {
+          // Nothing to hand over: no env change, no restart, no wait.
+          if (!this.handoff.hasCreds(fid, a)) { st.cred = "none"; continue; }
+          st.cred = "sending";
           st.cred = await this.handoff.send(fid, a);
           if (st.cred !== "acked") incomplete = true;
         } catch (e) {

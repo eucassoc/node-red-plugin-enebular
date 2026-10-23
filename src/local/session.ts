@@ -44,10 +44,18 @@ export class Session {
     return this.cached;
   }
 
+  /** A different project drops the open-flow binding (that flow belongs to the old project). */
   setProject(pid: string): void {
-    this.save({ ...this.config(), projectId: pid });
+    const cur = this.config();
+    if (cur.projectId === pid) return;
+    const { openFlowId: _f, openFlowTitle: _t, ...rest } = cur;
+    this.save({ ...rest, projectId: pid });
   }
   setOpenFlow(fid: string, title: string): void {
     this.save({ ...this.config(), openFlowId: fid, openFlowTitle: title });
+  }
+  clearOpenFlow(): void {
+    const { openFlowId: _f, openFlowTitle: _t, ...rest } = this.config();
+    this.save(rest);
   }
 }

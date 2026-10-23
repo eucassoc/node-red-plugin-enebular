@@ -1,0 +1,146 @@
+# node-red-plugin-enebular
+
+純正 Node-RED と enebular をつなぐ Node-RED プラグイン（デモ／提案用）。
+A Node-RED plugin that bridges stock Node-RED with the enebular IoT platform (demo / proposal).
+
+- [日本語](#日本語)
+- [English](#english)
+
+---
+
+## 日本語
+
+### できること
+- 手元の純正 Node-RED のサイドバー「enebular」から、ログイン、プロジェクト選択、フロー一覧、フローを開く。
+- 手元でデプロイすると enebular のフローに保存する（クレデンシャルは取り除いて送り、手元の `.enebular/` に暗号化して保存）。
+- バージョンの作成・一覧・中身の確認。
+- agent の一覧、バージョンの配信、クレデンシャルの受け渡し（agent の公開鍵で暗号化して環境変数で一時的に送り、受け取りを確かめたら、または5分たったら消す）。
+- 機器ごとのクレデンシャル（ボタン「device values」）。
+- agent の Node-RED を純正 Node-RED 5.0.9 ＋ このプラグインに入れ替える「install」ボタン。
+
+### 必要なもの
+- 手元: Node-RED 4 以上、Node.js 22.9 以上。`settings.js` に `credentialSecret` を設定することを強く勧めます（未設定でも動きますが、`.enebular/` が平文になり、サイドバーに警告が出ます）。
+- agent: enebular-agent（v2.18 系、標準のパス `/home/enebular/enebular-runtime-agent`）、Node.js 22.9 以上。
+- **前提条件（agent 側）: `node-red/` ディレクトリが agent の実行ユーザーの持ち物であること。** enebular のファイルアセットの `exec` は root ではなく agent の実行ユーザー（標準では `enebular`）で動きます。標準の導入では `node-red/` が `root` の持ち物のため、そのままではインストーラが書き込めず、`install-fail node-red not writable by enebular` で止まります。導入の前に機器で次を実行してください:
+
+  ```sh
+  sudo chown -R -h enebular:enebular /home/enebular/enebular-runtime-agent/node-red
+  ```
+
+  元に戻すとき（標準の導入時の持ち主に戻す）:
+
+  ```sh
+  sudo chown -R -h root:root /home/enebular/enebular-runtime-agent/node-red
+  sudo chown -R -h enebular:enebular /home/enebular/enebular-runtime-agent/node-red/.node-red-config
+  ```
+
+### 手元への導入
+npm にはまだ公開していません。tarball から入れます。
+
+```sh
+git clone <this repo> && cd node-red-plugin-enebular
+npm install && npm run build && npm pack          # node-red-plugin-enebular-0.1.0.tgz
+cd ~/.node-red && npm install /path/to/node-red-plugin-enebular-0.1.0.tgz
+node-red                                          # 再起動
+```
+
+### 使い方
+1. サイドバーの「enebular」タブでメールアドレスとパスワードを入れて「log in」し、プロジェクトを選ぶ。
+2. フロー一覧から「open」。手元のフローは全体が置き換わります（前のフローは `.enebular/backups/` に保存）。
+3. 普通に編集して Node-RED の「デプロイ」→ enebular に保存されます。クレデンシャルは enebular に送られません。
+4. バージョンの「create」（タイトルは30文字まで。enebular の制限）。
+5. agent 一覧で、プラグインのない agent に「install」。インストーラ（ファイルアセット）を配信し、`install-ok` と公開鍵（`pubkey`）を確かめ、指紋を表示します。ファイルアセットは成功・失敗にかかわらず削除します。
+6. 必要なら「device values」で、その agent だけのパスワードなどを入れる。
+7. バージョンと agent を選んで「deploy」。配信のあと、クレデンシャルを暗号化して受け渡します。
+
+### 環境変数（agent）
+- `NRPE_PLUGIN=1` … 目印。常に残します（環境変数の一式を空にしないため）。
+- `NRPE_PLUGIN_CRED` … 暗号化したクレデンシャル。受け取りを確かめたら（または時間切れで）消します。
+- `NRPE_PLUGIN_RESTART` … 導入後の再起動用。すぐに消します。
+- **enebular は `ENEBULAR_` で始まる環境変数名を受け付けません（HTTP 400）。** そのため接頭辞は `NRPE_` です。
+
+### 注意（デモでの割り切り）
+- このプラグインは enebular の **内部 API** を使い、すべての要求に `x-source: enebular-webui` を付けて **enebular の Web 画面になりすまして** います。公式に認められた使い方ではありません。デモ用のプロジェクトだけで使ってください。
+- agent の状態（`install-ok`、`pubkey`、`cred-ack`）は agent のログでしか確かめられません。enebular のログは 30〜60 秒遅れて届き、**行が欠けることがあります**（通しの確認で実際に起きました。`docs/e2e-results.md`）。導入の完了はファイル配信の状態でも確かめますが、`pubkey` と `cred-ack` はログだけが頼りです。`cred-ack` が届かなかった場合も、時間切れでクレデンシャルの環境変数は必ず消します（機器側にはすでに保存されていることが多いです）。
+- agent の Node-RED は純正 5.0.9 に入れ替わります。enebular 独自のノード（`@uhuru/enebular-ai-contrib` など）や、最初から入っていた firebase・pubnub・pi-gpio などのノードは引き継ぎません。
+- 元に戻す手順は `docs/e2e-results.md` にあります（`node-red/.enebular-backup-*` の最も古いものが元の実行環境です）。
+
+### enebular への提案
+1. 外部ツール向けの正式な API（API キー、または専用の `x-source`）。
+2. `ENEBULAR_` で始まる環境変数名の制限を文書にする（今は 400 「要求の形式が正しくありません」だけ）。
+3. agent からの状態の通知を、ログ以外の確かな経路で（たとえば agent のシャドウや状態 API に任意のキーを書ける）。ログは行が欠けることがあるため。
+4. ログの取得 API（`.../logs/filter?startTime&endTime`）を公式にし、欠けた行を取り直せるようにする。
+5. ファイルアセットの `exec` を実行するユーザーと、`node-red/` の持ち主をそろえる（または権限のある実行方法を用意する）。
+6. 失敗したファイル配信を agent が自動で3回までやり直すこと、ファイルアセットを消しても機器上のファイルは残ることを文書にする。
+7. バージョンのタイトルの上限（30文字）を文書にする。
+
+---
+
+## English
+
+### What it does
+- From the "enebular" sidebar of a stock Node-RED: log in, pick a project, list flows, open a flow.
+- A local deploy saves the flow to enebular. Credentials are stripped before sending and kept only in `.enebular/`, encrypted.
+- Create, list and inspect versions.
+- List agents, deploy a version, and hand credentials over: they are sealed to the agent's public key, sent briefly as an env variable, and removed when the agent acknowledges them or after 5 minutes.
+- Per-device credential values (the "device values" button).
+- An "install" button that replaces the agent's Node-RED with stock Node-RED 5.0.9 plus this plugin.
+
+### Requirements
+- Local: Node-RED >= 4 and Node.js >= 22.9. Set `credentialSecret` in `settings.js`. Without it the plugin still works, but `.enebular/` is stored in plain text and the sidebar shows a warning.
+- Agent: enebular-agent v2.18.x at the standard path `/home/enebular/enebular-runtime-agent`, Node.js >= 22.9.
+- **Precondition (agent): the agent's run user must own `node-red/`.** enebular runs file-asset `exec` scripts as the agent's run user (`enebular` by default), not as root. On a standard agent install `node-red/` is owned by `root`, so the installer stops with `install-fail node-red not writable by enebular`. Run this on the device before installing:
+
+  ```sh
+  sudo chown -R -h enebular:enebular /home/enebular/enebular-runtime-agent/node-red
+  ```
+
+  To revert to the standard ownership:
+
+  ```sh
+  sudo chown -R -h root:root /home/enebular/enebular-runtime-agent/node-red
+  sudo chown -R -h enebular:enebular /home/enebular/enebular-runtime-agent/node-red/.node-red-config
+  ```
+
+### Install (local)
+The plugin is not on npm yet, so install it from a tarball:
+
+```sh
+git clone <this repo> && cd node-red-plugin-enebular
+npm install && npm run build && npm pack          # node-red-plugin-enebular-0.1.0.tgz
+cd ~/.node-red && npm install /path/to/node-red-plugin-enebular-0.1.0.tgz
+node-red                                          # restart
+```
+
+### Usage
+1. In the "enebular" sidebar tab, "log in" with your email and password, then pick a project.
+2. "open" a flow. This replaces all local flows; the previous flows are backed up in `.enebular/backups/`.
+3. Edit as usual and use Node-RED's own "Deploy". The flow is saved to enebular; credentials are never sent there.
+4. "create" a version. Titles are limited to 30 characters by enebular.
+5. In the agent list, click "install" on an agent without the plugin. The installer is deployed as a file asset. The plugin confirms `install-ok` and the agent's `pubkey`, then shows the key fingerprint. The file asset is deleted whether the install succeeds or fails.
+6. Optionally, enter per-device values ("device values") for that agent.
+7. Pick a version and agents, then "deploy". Credentials are handed over, encrypted, after the deploy.
+
+### Agent env variables
+- `NRPE_PLUGIN=1` marks an agent with the plugin. It is always kept, so the env set is never empty.
+- `NRPE_PLUGIN_CRED` holds the sealed credentials. It is removed after the ack, or after the timeout.
+- `NRPE_PLUGIN_RESTART` triggers a restart after an install and is removed right away.
+- **enebular rejects env names starting with `ENEBULAR_` (HTTP 400)**, so this plugin uses the `NRPE_` prefix.
+
+### Caveats (demo trade-offs)
+- The plugin uses enebular's **internal API**. Every request carries `x-source: enebular-webui`, which **impersonates the enebular web UI**. This is not an officially supported use. Use it with a demo project only.
+- Agent state (`install-ok`, `pubkey`, `cred-ack`) is visible only through agent logs. enebular delivers them 30–60 s late and **can drop lines**; this happened during the e2e run (see `docs/e2e-results.md`). Install completion is also confirmed from the file-deploy status, but `pubkey` and `cred-ack` depend on logs alone. When a `cred-ack` never arrives, the credential env variable is still removed after the timeout; by then the device usually has stored the credentials already.
+- The agent's Node-RED becomes stock 5.0.9. enebular-specific nodes (such as `@uhuru/enebular-ai-contrib`) and the preinstalled firebase, pubnub and pi-gpio nodes are not carried over.
+- The rollback steps are in `docs/e2e-results.md`. The oldest `node-red/.enebular-backup-*` directory holds the original runtime.
+
+### Proposals for enebular
+1. An official API for external tools (API keys or a dedicated `x-source`).
+2. Document the restriction on env names starting with `ENEBULAR_`. Today the only feedback is a 400 "要求の形式が正しくありません。" ("the request format is invalid").
+3. A reliable non-log channel for agent status, for example letting a device write arbitrary keys to the agent shadow or a state API, because logs can drop lines.
+4. Make the time-window log API (`.../logs/filter?startTime&endTime`) official, with a way to re-fetch lost lines.
+5. Align the user that runs file-asset `exec` with the owner of `node-red/`, or provide a privileged execution path.
+6. Document that the agent retries a failed file deploy automatically, 3 runs in total, and that deleting a file asset leaves the file on the device.
+7. Document the 30-character limit on version titles.
+
+## License
+Apache-2.0

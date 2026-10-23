@@ -19,7 +19,7 @@
 - 手元の保存先は `<userDir>/.enebular/`（ディレクトリ0700、ファイル0600）: `config.json`、`credentials/<flowId>.json`、`credentials/<flowId>/agents/<agentId>.json`、`agents.json`（公開鍵）、`backups/<ISO時刻>.json`。
 - 手元の暗号化の鍵は `RED.settings.get("credentialSecret")`、なければ `RED.settings.get("_credentialSecret")`。どちらも `false` なら平文で保存し、サイドバーに警告を出す。
 - agentとのやりとりの決まった書式（標準出力の1行）: `[enebular-plugin] pubkey <base64 SPKI DER>`、`[enebular-plugin] cred-ack <flowId> <sentAt>`、`[enebular-plugin] install-ok <version>`、`[enebular-plugin] install-fail <reason>`。
-- 環境変数: 目印 `ENEBULAR_PLUGIN=1` を常に残す。クレデンシャルは `ENEBULAR_PLUGIN_CRED`。消すときは「今の一式からこの名前だけを除いたもの」を送り、一式を空にしない。
+- 環境変数: 目印 `NRPE_PLUGIN=1` を常に残す。クレデンシャルは `NRPE_PLUGIN_CRED`。消すときは「今の一式からこの名前だけを除いたもの」を送り、一式を空にしない。
 - 受け取りの確認の待ち時間は既定5分、ログのポーリング間隔は15秒。時間切れでも必ず消す。
 - インストール用アセットは成功・失敗にかかわらず削除する。`exec.maxTime` は1800秒。
 - agentに入れる `node-red` は `5.0.9` に固定する。
@@ -30,7 +30,7 @@
 2. **数字だけのノードID（例 `"1234"`）を含むフロー** — 保存したときに、ノードの並び順やIDが変わらないこと。→ Task 4 の `stripCredentials keeps order and numeric ids`。
 3. **enebularのセッション切れの最中の保存** — 401 → 再ログイン → 1回だけ再送し、二重に保存しないこと。→ Task 1 の `retries once after 401`。
 4. **公開鍵がまだログに出ていないagentへの配信** — フローは配信するが、クレデンシャルは送らずに「agentの準備中」と出し、何も残さないこと。→ Task 5 の `skips handoff without pubkey`。
-5. **agentの再起動中に、古い `ENEBULAR_PLUGIN_CRED` が再び届く** — `sentAt` が保管済みのもの以下なら無視し、ackも出さないこと。→ Task 6 の `ignores replayed bundle`。
+5. **agentの再起動中に、古い `NRPE_PLUGIN_CRED` が再び届く** — `sentAt` が保管済みのもの以下なら無視し、ackも出さないこと。→ Task 6 の `ignores replayed bundle`。
 
 ---
 
@@ -161,12 +161,12 @@ test/**                 vitest。test/helpers/fakeFetch.ts、test/helpers/nodere
   - `parsePluginLines(logs: {message: string; timestamp: number}[]): {pubkey?: string; acks: {flowId: string; sentAt: number}[]; install?: {ok: boolean; detail: string}}`（最新のものを採る）
   - `class AgentKeys { constructor(store: LocalStore); get(agentId): {publicKey: string; fingerprint: string; firstSeen: string} | undefined; refresh(s: Session, agentId): Promise<...|undefined> }`。最初に見た鍵を `agents.json` に保存する。違う鍵が出てきたら、置き換えずに `keyChanged: true` を返す（TOFU）。
   - `class Handoff { constructor(s, vault, keys, opts?: {timeoutMs?: number /*300000*/; pollMs?: number /*15000*/; now?: () => number; sleep?: (ms) => Promise<void>}); send(flowId, agentId): Promise<"acked" | "timeout" | "no-pubkey" | "key-changed" | "flow-disabled"> }`
-    - 手順: 鍵を確かめる → `bundle = seal(pub, JSON {flowId, sentAt, creds: resolveFor(flowId, agentId)}, aad=agentId)` → `getAgent().envVariables` に `ENEBULAR_PLUGIN=1` と `ENEBULAR_PLUGIN_CRED=bundle` を足して `putAgentEnv` → ログで `cred-ack <flowId> <sentAt>` を待つ → **どの結果でも、`finally` の中で** `ENEBULAR_PLUGIN_CRED` を除いた一式（`ENEBULAR_PLUGIN=1` は残す）を `putAgentEnv` する。
+    - 手順: 鍵を確かめる → `bundle = seal(pub, JSON {flowId, sentAt, creds: resolveFor(flowId, agentId)}, aad=agentId)` → `getAgent().envVariables` に `NRPE_PLUGIN=1` と `NRPE_PLUGIN_CRED=bundle` を足して `putAgentEnv` → ログで `cred-ack <flowId> <sentAt>` を待つ → **どの結果でも、`finally` の中で** `NRPE_PLUGIN_CRED` を除いた一式（`NRPE_PLUGIN=1` は残す）を `putAgentEnv` する。
     - バンドルが8000バイトを超えたら `Error("credential bundle too large")`（設計書6章の注意。分割は今回は作らない）。
   - `class DeployService { constructor(s, q, handoff, opts?); start(fid, versionId, agentIds: string[]): string /*jobId*/; job(jobId): {state: "deploying"|"handoff"|"done"|"failed"; perAgent: Record<string, {deploy: string; cred: string}>} }`。`deployFlow` → `getAgentDeploys` をポーリングして完了を確かめる → agentごとに `handoff.send`。全体を `q.run` に通す。
 
 - [ ] **Step 1: 落ちるテストを書く。** 偽の時計と偽のsleepを使う。
-  - `acked path removes env`: PUT env が2回呼ばれ、2回目の一式に `ENEBULAR_PLUGIN_CRED` がなく、`ENEBULAR_PLUGIN` が `"1"` であること。
+  - `acked path removes env`: PUT env が2回呼ばれ、2回目の一式に `NRPE_PLUGIN_CRED` がなく、`NRPE_PLUGIN` が `"1"` であること。
   - `timeout still removes env`
   - `skips handoff without pubkey`: PUT env が0回で、結果が `"no-pubkey"`。
   - `key-changed blocks send`
@@ -190,7 +190,7 @@ test/**                 vitest。test/helpers/fakeFetch.ts、test/helpers/nodere
   - 手順:
     1. `.enebular/agent-key.json` がなければ鍵ペアを作る。
     2. `print("[enebular-plugin] pubkey " + pub)` を出す。
-    3. `env.ENEBULAR_PLUGIN_CRED` があれば `open(priv, bundle, aad=agentId)` で開く。`sentAt` が、そのフローで最後に受け取った `sentAt`（`.enebular/agent-state.json`）より大きいときだけ、保管庫に入れる。入れたら `cred-ack` を出す。小さいか同じなら無視して、ackも出さない。
+    3. `env.NRPE_PLUGIN_CRED` があれば `open(priv, bundle, aad=agentId)` で開く。`sentAt` が、そのフローで最後に受け取った `sentAt`（`.enebular/agent-state.json`）より大きいときだけ、保管庫に入れる。入れたら `cred-ack` を出す。小さいか同じなら無視して、ackも出さない。
     4. `flowFile` のノードIDに当たる値だけを保管庫から取り出す。
     5. 既存の `flows_cred.json` の値に保管庫の値を重ねて、`{"$": encryptNr(secret, ...)}`（`secret===false` なら平文）で書き出す。
   - `agentId` は、agentが渡す環境変数から取れればそれを使う。**[実装者は Task 10 で確認]** 取れなければ、公開鍵の指紋で代わりにする。その場合、Task 5 の `aad` も指紋にする。
@@ -218,7 +218,7 @@ test/**                 vitest。test/helpers/fakeFetch.ts、test/helpers/nodere
 - Produces:
   - `buildInstaller(pkgDir: string): Promise<Buffer>`。`npm pack --pack-destination <tmp>` で自分自身を tarball にする。`install.sh` の末尾の `__PAYLOAD__` の行のあとに、tarball を base64 で付ける（自己展開形式）。
   - `class InstallService { start(agentId): string /*jobId*/; job(id): {state: "uploading"|"deploying"|"waiting"|"restarting"|"done"|"failed"; detail?: string} }`
-    - 手順: `uploadFileAsset({name: "enebular-plugin-installer.sh", destPath: "enebular-plugin", exec: {args: "", maxTime: 1800}})` → `deployFile` → ログで `install-ok` / `install-fail` を待つ（最長35分）→ 成功なら、環境変数に `ENEBULAR_PLUGIN=1` を足す（すでにある場合は `ENEBULAR_PLUGIN_RESTART=<時刻>` を足し、次の更新で外す）。これでagentにNode-REDを再起動させる → ログで `pubkey` を待つ → **`finally` で必ず `deleteAsset`**。
+    - 手順: `uploadFileAsset({name: "enebular-plugin-installer.sh", destPath: "enebular-plugin", exec: {args: "", maxTime: 1800}})` → `deployFile` → ログで `install-ok` / `install-fail` を待つ（最長35分）→ 成功なら、環境変数に `NRPE_PLUGIN=1` を足す（すでにある場合は `NRPE_PLUGIN_RESTART=<時刻>` を足し、次の更新で外す）。これでagentにNode-REDを再起動させる → ログで `pubkey` を待つ → **`finally` で必ず `deleteAsset`**。
   - `install.sh` の決まりごと（bash、`set -euo pipefail`）:
     - `AGENT_ROOT` は、`ENEBULAR_ASSETS_DATA_PATH` から3つ上のディレクトリ（`.../ports/awsiot/assets` → ルート）。上書き用に環境変数 `AGENT_ROOT` も受け付ける（テスト用）。`NR="$AGENT_ROOT/node-red"`。
     - `NODE_RED_COMMAND` が空でなければ、`install-fail custom NODE_RED_COMMAND` を出して終了コード1で終わる。
@@ -322,6 +322,6 @@ test/**                 vitest。test/helpers/fakeFetch.ts、test/helpers/nodere
   4. 配信 → `cred-ack`。
   5. agentのログで、MQTTに接続できたことを確かめる（デモの mosquitto に認証を設定しておく）。
   6. 「この機器用の値」で別のパスワードを入れて、もう一度配信 → 古いパスワードでは接続できず、新しいパスワードで接続できる。
-- [ ] **Step 4: 何も残っていないことを確かめる。** `getAgent().envVariables` に `ENEBULAR_PLUGIN_CRED` がないこと。ファイルアセットの一覧にインストーラがないこと。enebularのフローの `sourceCode` に `credentials` を含む文字列（入れたパスワード）がないこと。
+- [ ] **Step 4: 何も残っていないことを確かめる。** `getAgent().envVariables` に `NRPE_PLUGIN_CRED` がないこと。ファイルアセットの一覧にインストーラがないこと。enebularのフローの `sourceCode` に `credentials` を含む文字列（入れたパスワード）がないこと。
 - [ ] **Step 5: 結果を書く。** `docs/e2e-results.md` に結果を書く（かかった時間、ログが届くまでの遅れ、うまくいかなかったこと）。
 - [ ] **Step 6: コミット** `docs: e2e results and README`

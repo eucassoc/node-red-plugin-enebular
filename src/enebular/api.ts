@@ -69,13 +69,21 @@ export async function getVersion(c: EnebularClient, pid: string, fid: string, vi
   throw new Error(`version ${vid} not found`);
 }
 
+/** enebular rejects a version title over 30 characters with 400 "Exceeded number of characters" (verified, flows and files). */
+export const VERSION_TITLE_MAX = 30;
+function checkTitle(title: string): void {
+  if ([...title].length > VERSION_TITLE_MAX) throw new Error(`invalid version title: at most ${VERSION_TITLE_MAX} characters`);
+}
+
 /** Returns the new version { id, version, sourceCode, ... } (verified; an empty flow is rejected with 400). */
-export function createVersion(c: EnebularClient, pid: string, fid: string, title: string, description: string) {
+export async function createVersion(c: EnebularClient, pid: string, fid: string, title: string, description: string) {
+  checkTitle(title);
   return c.request<{ id: string }>('POST', `/projects/${encodeURIComponent(pid)}/flows/${encodeURIComponent(fid)}/versions`, { title, description });
 }
 
 /** File assets version under /assets/:aid/versions (flows use /flows/:fid/versions); returns { id, version, ... } (verified). */
-export function createFileVersion(c: EnebularClient, pid: string, assetId: string, title: string, description: string) {
+export async function createFileVersion(c: EnebularClient, pid: string, assetId: string, title: string, description: string) {
+  checkTitle(title);
   return c.request<{ id: string }>('POST', `/projects/${encodeURIComponent(pid)}/assets/${encodeURIComponent(assetId)}/versions`, { title, description });
 }
 

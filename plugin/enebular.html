@@ -294,7 +294,7 @@
   }
 
   function createVersionDialog() {
-    var title = el("input").attr({ type: "text", placeholder: "title" });
+    var title = el("input").attr({ type: "text", placeholder: "title (max 30 characters)", maxlength: 30 });
     var desc = el("textarea").attr({ rows: 3, placeholder: "description (optional)" });
     var msg = el("div");
     var c = el("div").append(el("div", "enb-row").append(title)).append(el("div", "enb-row").append(desc)).append(msg)

@@ -97,6 +97,8 @@ describe("InstallService", () => {
     const dc = t.f.calls.find((c) => c.url.endsWith("/deploys/file"))!;
     expect(dc.body).toEqual({ assetId: "AS1", assetVersionId: "V1", targetIds: ["A"] });
     expect(t.getEnv()).toEqual({ FOO: "bar", ENEBULAR_PLUGIN: "1" });
+    const vt = (t.f.calls.find((c) => c.url.endsWith("/assets/AS1/versions"))!.body as any).title as string;
+    expect(vt.length).toBeLessThanOrEqual(30); // enebular rejects longer titles (verified)
   });
 
   it("adds then removes ENEBULAR_PLUGIN_RESTART when the marker already exists", async () => {

@@ -75,6 +75,14 @@ describe('api routes', () => {
     await expect(api.getVersion(client, 'p1', 'f1', 'nope')).rejects.toThrow(/not found/);
   });
 
+  it('version titles over 30 characters are rejected before any request (enebular answers 400)', async () => {
+    const { client, calls } = setup({ id: 'v1' });
+    await expect(api.createVersion(client, 'p1', 'f1', 'x'.repeat(31), '')).rejects.toThrow(/invalid version title/);
+    await expect(api.createFileVersion(client, 'p1', 'a1', 'x'.repeat(31), '')).rejects.toThrow(/invalid version title/);
+    expect(calls).toHaveLength(0);
+    expect(await api.createVersion(client, 'p1', 'f1', 'x'.repeat(30), '')).toEqual({ id: 'v1' });
+  });
+
   it('createFileVersion posts to assets/:aid/versions', async () => {
     const { client, calls } = setup({ id: 'v1' });
     expect(await api.createFileVersion(client, 'p1', 'a1', 't', 'd')).toEqual({ id: 'v1' });

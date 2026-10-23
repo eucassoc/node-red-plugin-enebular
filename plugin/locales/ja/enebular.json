@@ -33,8 +33,8 @@
     "adminTimeout": "Node-RED の管理 API がタイムアウトしました。",
     "timeout": "enebular __method__ __path__ が __ms__ ms でタイムアウトしました。",
     "http": "enebular __method__ __path__ が __status__ で失敗しました。",
-    "loginFailed": "enebular へのログインに失敗しました (__status__)。",
-    "lostJob": "ジョブの状況を取得できなくなりました: __error__",
+    "loginFailed": "enebular へのログインに失敗しました（__status__）。",
+    "lostJob": "ジョブの状況を取得できなくなりました：__error__",
     "titleRequired": "タイトルは必須です",
     "selectAgent": "エージェントを 1 つ以上選択してください"
   },
@@ -53,14 +53,14 @@
   "account": {
     "heading": "アカウント",
     "logout": "ログアウト",
-    "warnPlaintext": "警告: Node-RED に credentialSecret がありません (credentialSecret: false)。このプラグインが保持する認証情報は、ディスク上に平文で保存されます。"
+    "warnPlaintext": "警告：Node-RED に credentialSecret がありません（credentialSecret: false）。このプラグインが保持する認証情報は、ディスク上に平文で保存されます。"
   },
   "login": {
     "heading": "enebular にログイン",
     "email": "メールアドレス",
     "password": "パスワード",
     "submit": "ログイン",
-    "failed": "ログインに失敗しました: __error__"
+    "failed": "__error__"
   },
   "project": {
     "heading": "プロジェクト",
@@ -68,19 +68,19 @@
   },
   "flows": {
     "heading": "フロー",
-    "noneOpen": "開いているフローがありません。フローを開くと、このエディタのフローが置き換わります (バックアップは残ります)。",
+    "noneOpen": "開いているフローがありません。フローを開くと、このエディタのフローが置き換わります（バックアップは残ります）。",
     "backupNote": "直前に「開く」を実行する前のフローは、バックアップとして保管されています。",
     "restore": "以前のフローに戻す",
     "restoreTitle": "以前のフローに戻す",
-    "restoreConfirm": "このエディタのすべてのフローを、直前に「開く」を実行する前のフローに置き換えますか? 実行後、エディタは enebular のフローとは関連付けられなくなります。",
-    "restoreConfirmDirty": "このエディタのすべてのフローを、直前に「開く」を実行する前のフローに置き換えますか? 実行後、エディタは enebular のフローとは関連付けられなくなり、未デプロイの変更は失われます。",
+    "restoreConfirm": "このエディタのすべてのフローを、直前に「開く」を実行する前のフローに置き換えますか？実行後、エディタは enebular のフローとは関連付けられなくなります。",
+    "restoreConfirmDirty": "このエディタのすべてのフローを、直前に「開く」を実行する前のフローに置き換えますか？実行後、エディタは enebular のフローとは関連付けられなくなり、未デプロイの変更は失われます。",
     "restoreButton": "戻す",
-    "restoreFailed": "バックアップを復元できませんでした: __error__",
+    "restoreFailed": "バックアップを復元できませんでした：__error__",
     "openTitle": "フローを開く",
-    "openDirty": "このエディタには未デプロイの変更があります。「__title__」を開くと、ここのすべてのフローが置き換わります。続行しますか?",
-    "openClean": "「__title__」を開きますか? このエディタのすべてのフローが置き換わります (現在のフローはバックアップされます)。",
+    "openDirty": "このエディタには未デプロイの変更があります。「__title__」を開くと、ここのすべてのフローが置き換わります。続行しますか？",
+    "openClean": "「__title__」を開きますか？このエディタのすべてのフローが置き換わります（現在のフローはバックアップされます）。",
     "openAnyway": "このまま開く",
-    "openFailed": "フローを開けませんでした: __error__"
+    "openFailed": "フローを開けませんでした：__error__"
   },
   "versions": {
     "heading": "バージョン",
@@ -88,12 +88,12 @@
     "collapse": "バージョンを隠す",
     "none": "バージョンはまだありません。",
     "createTitle": "バージョンを作成",
-    "titlePlaceholder": "タイトル (30 文字以内)",
-    "descPlaceholder": "説明 (任意)",
-    "createNote": "現在のエディタの内容が送信されます。内容は enebular に最後に保存したものと一致している必要があります (先にデプロイしてください)。",
+    "titlePlaceholder": "タイトル（30 文字以内）",
+    "descPlaceholder": "説明（任意）",
+    "createNote": "現在のエディタの内容が送信されます。内容は enebular に最後に保存したものと一致している必要があります（先にデプロイしてください）。",
     "created": "バージョンを作成しました",
-    "viewTitle": "バージョン: __title__",
-    "loadFailed": "バージョンを読み込めませんでした: __error__",
+    "viewTitle": "バージョン：__title__",
+    "loadFailed": "バージョンを読み込めませんでした：__error__",
     "createFirst": "先にバージョンを作成してください"
   },
   "agents": {
@@ -104,11 +104,11 @@
     "pinned": "固定済み __pinned__ / 現在 __now__",
     "forgetKey": "鍵を破棄",
     "deviceValues": "デバイス固有の値",
-    "forgetTitle": "エージェントの鍵が変更されました: __name__",
+    "forgetTitle": "エージェントの鍵が変更されました：__name__",
     "forgetBody": "このエージェントが報告する公開鍵が、ここで固定している鍵と異なります。新しい鍵を受け入れるまで、認証情報はこのエージェントに配信されません。",
     "pinnedLabel": "固定済み",
     "nowLabel": "現在",
-    "forgetAdvice": "鍵が変わった理由 (例: デバイスでプラグインを再インストールした) が分かる場合にのみ、新しい鍵を受け入れてください。新しいフィンガープリントは、デバイスが起動時に出力する [enebular-plugin] pubkey の行と照合してください。",
+    "forgetAdvice": "鍵が変わった理由（例：デバイスでプラグインを再インストールした）が分かる場合にのみ、新しい鍵を受け入れてください。新しいフィンガープリントは、デバイスが起動時に出力する [enebular-plugin] pubkey の行と照合してください。",
     "forgetButton": "固定した鍵を破棄",
     "forgotten": "固定した鍵を削除しました。現在の鍵は次回の更新時に固定されます"
   },
@@ -116,7 +116,7 @@
     "title": "エージェントにデプロイ",
     "noAgents": "エージェントがありません",
     "warnNoPlugin": "選択したエージェントの一部にプラグインがありません。フローはデプロイされますが、認証情報は配信されません。",
-    "deployBadge": "デプロイ: __state__"
+    "deployBadge": "デプロイ：__state__"
   },
   "deployState": {
     "pending": "待機中",
@@ -134,16 +134,16 @@
   "cred": {
     "acked": "認証情報を配信しました",
     "pending": "待機中",
-    "skipped": "スキップ (デプロイが完了しませんでした)",
+    "skipped": "スキップ（デプロイが完了しませんでした）",
     "timeout": "エージェントから時間内に確認がありませんでした",
-    "noPubkey": "エージェントの準備ができていないか、プラグインが未インストールです (認証情報は未配信)",
+    "noPubkey": "エージェントの準備ができていないか、プラグインが未インストールです（認証情報は未配信）",
     "keyChanged": "エージェントの鍵が変更されたため未配信です"
   },
   "install": {
-    "title": "プラグインをインストール: __name__",
-    "confirm": "このエージェントにプラグインをインストールすると、インストーラーファイルがデプロイされ、エージェント側の Node-RED が再起動されます。続行しますか?",
+    "title": "プラグインをインストール：__name__",
+    "confirm": "このエージェントにプラグインをインストールすると、インストーラーファイルがデプロイされ、エージェント側の Node-RED が再起動されます。続行しますか？",
     "progress": "インストール中です。数分かかることがあります。",
-    "state": "状態: __state__",
+    "state": "状態：__state__",
     "uploading": "アップロード中",
     "deploying": "デプロイ中",
     "waiting": "エージェントの応答待ち",
@@ -152,7 +152,7 @@
     "failed": "失敗"
   },
   "values": {
-    "title": "このデバイスの値: __name__",
+    "title": "このデバイスの値：__name__",
     "noCredNodes": "このフローに認証情報の項目を持つノードはありません。",
     "noFields": "認証情報の項目がありません。",
     "note": "値は表示されません。空のままにすると変更されません。「クリア」を押すとデバイス固有の値が削除されます。",
@@ -161,8 +161,8 @@
   },
   "save": {
     "saved": "enebular に保存しました",
-    "failed": "enebular への保存に失敗しました: __error__",
-    "skipped": "enebular への保存をスキップしました。enebular の状態を取得できませんでした (__error__)",
+    "failed": "enebular への保存に失敗しました：__error__",
+    "skipped": "enebular への保存をスキップしました。enebular の状態を取得できませんでした（__error__）",
     "unknown": "不明"
   },
   "notice": {

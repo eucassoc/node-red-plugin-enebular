@@ -16,7 +16,8 @@
 .enb-root input[type=text], .enb-root input[type=password], .enb-root input[type=email], .enb-root select, .enb-dlg input[type=text], .enb-dlg input[type=password], .enb-dlg select, .enb-dlg textarea { width: 100%; box-sizing: border-box; }
 .enb-busy { display: none; color: #0d6efd; font-size: 11px; }
 .enb-busy.on { display: inline; }
-/* Node-RED upper-cases every sidebar banner label; the brand name is always lower case, so undo that for this tab only. */
+/* Node-RED upper-cases every sidebar banner label; the brand name is always lower case, so undo that for this tab only.
+   :has() needs Chromium 105+ / Firefox 121+ / Safari 15.4+; on older browsers the label stays upper case (cosmetic only). */
 .red-ui-sidebar-banner:has(.enb-tab-icon) .red-ui-sidebar-banner-label { text-transform: none; }
 .enb-spin { display: inline-block; width: 11px; height: 11px; box-sizing: border-box; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; vertical-align: -2px; animation: enb-spin .8s linear infinite; }
 @keyframes enb-spin { to { transform: rotate(360deg); } }
@@ -44,6 +45,8 @@
     if (text !== undefined && text !== null) e.text(String(text));
     return e;
   }
+  /** Marks an element so render() can put keyboard focus back on it after the DOM swap. */
+  function foc(e, key) { return e.attr("data-focus", key); }
   function btn(label, cls, fn) {
     var b = el("button", "red-ui-button red-ui-button-small " + (cls || ""), label).attr("type", "button");
     if (fn) b.on("click", function (ev) { ev.preventDefault(); fn(b); });
@@ -146,7 +149,7 @@
   }
 
   // ---------- state ----------
-  var S = { loading: {}, req: {}, draft: { email: "", password: "" }, listsKey: null, status: null, projects: [], flows: [], versions: [], versionsLoaded: false, agents: [], error: {} };
+  var S = { loading: {}, req: {}, waiters: {}, draft: { email: "", password: "" }, listsKey: null, status: null, projects: [], flows: [], versions: [], versionsLoaded: false, agents: [], error: {} };
   // The Versions section is collapsed by default; the choice is remembered for this browser session only.
   var VERSIONS_OPEN_KEY = "enebular.versionsOpen";
   function versionsOpen() {
@@ -204,7 +207,8 @@
   function onDeploy() {
     // Capture the deployed set now; the status may be missing or stale (e.g. before the first refresh).
     if (S.status && S.status.openFlow) return doDeploySave();
-    loadStatus().done(function () { if (S.status) doDeploySave(); }).fail(function () {
+    loadStatus().always(function () {
+      if (S.status) { doDeploySave(); return; }
       RED.notify(t("save.skipped", { error: esc(S.error.status || t("save.unknown")) }), "warning");
     });
   }
@@ -217,17 +221,25 @@
   function load(key, path, onOk, onFail) {
     var id = (S.req[key] = (S.req[key] || 0) + 1);
     S.loading[key] = true;
-    var rq = api("GET", path).done(function (r) {
+    // The returned promise settles when the LATEST request for this key settles (a superseded request hands its waiters on).
+    var waiter = $.Deferred();
+    (S.waiters[key] = S.waiters[key] || []).push(waiter);
+    function settle(ok) {
+      var ws = S.waiters[key] || [];
+      S.waiters[key] = [];
+      ws.forEach(function (w) { if (ok) w.resolve(); else w.reject(); });
+    }
+    api("GET", path).done(function (r) {
       if (S.req[key] !== id) return;
       onOk(r); S.error[key] = null;
+      S.loading[key] = false; render(); settle(true);
     }).fail(function (x) {
       if (S.req[key] !== id) return;
       if (onFail) onFail();
       S.error[key] = errMsg(x);
-    }).always(function () {
-      if (S.req[key] === id) { S.loading[key] = false; render(); }
+      S.loading[key] = false; render(); settle(false);
     });
-    return rq;
+    return waiter.promise();
   }
   function loadStatus() {
     return load("status", "status", function (s) { S.status = s; }, function () { S.status = null; });
@@ -241,7 +253,7 @@
     var key = st && st.loggedIn ? (st.projectId || "") + "|" + (st.openFlow ? st.openFlow.id : "") : null;
     if (key !== S.listsKey) { // another project / flow / session: drop the data of the old one
       S.projects = []; S.flows = []; S.versions = []; S.versionsLoaded = false; S.agents = [];
-      ["projects", "flows", "agents", "versions"].forEach(function (k) { S.req[k] = (S.req[k] || 0) + 1; S.loading[k] = false; S.error[k] = null; });
+      ["projects", "flows", "agents", "versions"].forEach(function (k) { S.req[k] = (S.req[k] || 0) + 1; S.loading[k] = false; S.error[k] = null; (S.waiters[k] || []).forEach(function (w) { w.reject(); }); S.waiters[k] = []; });
       S.listsKey = key;
     }
     if (!st || !st.loggedIn) return;
@@ -281,12 +293,14 @@
   /** Inline section error with a retry that reloads just that section. */
   function errRetry(key, fn) {
     if (!S.error[key]) return $();
-    return el("div", "enb-row").append(el("span", "enb-err enb-grow", S.error[key])).append(btn(t("common.retry"), "", fn));
+    return el("div", "enb-row").append(el("span", "enb-err enb-grow", S.error[key])).append(foc(btn(t("common.retry"), "", fn), "retry-" + key));
   }
 
   function render() {
     if (!root) return;
     var top = root.scrollTop();
+    var ae = document.activeElement;
+    var fkey = ae && root[0].contains(ae) ? ae.getAttribute("data-focus") : null;
     var frag = $("<div>"); // built off-screen and swapped in one go: the panel is never visibly empty
     var prev = root;
     root = frag;
@@ -294,33 +308,37 @@
     root.empty().append(frag.children());
     root.scrollTop(top);
     updateBusy();
+    if (fkey) {
+      var again = root.find("[data-focus]").filter(function () { return this.getAttribute("data-focus") === fkey; }).first();
+      if (again.length && !again.prop("disabled")) again.focus();
+    }
   }
   function renderInto() {
     var st = S.status;
     if (!st) {
       if (S.loading.status) { root.append(el("div", "enb-row").append(loadingLine(t("loading.status")))); return; }
       root.append(errLine(S.error.status || t("err.statusUnavailable")));
-      root.append(btn(t("common.retry"), "", refresh));
+      root.append(foc(btn(t("common.retry"), "", refresh), "status-retry"));
       return;
     }
     if (st.plaintext) {
       root.append(el("div", "enb-warn", t("account.warnPlaintext")));
     }
-    var head = el("div", "enb-row").append(el("span", "enb-grow").append(el("span", "enb-busy", t("common.busy")))).append(btn(t("common.refresh"), "enb-guard", refresh));
+    var head = el("div", "enb-row").append(el("span", "enb-grow").append(el("span", "enb-busy", t("common.busy")))).append(foc(btn(t("common.refresh"), "enb-guard", refresh), "refresh"));
     if (S.loading.status) head.find(".enb-grow").append(loadingLine(t("loading.status")));
     root.append(head);
 
     if (!st.loggedIn) return renderLogin();
 
     // account + project
-    var acct = section(t("account.heading"), btn(t("account.logout"), "enb-guard", function () {
+    var acct = section(t("account.heading"), foc(btn(t("account.logout"), "enb-guard", function () {
       withOverlay(t("loading.loggingOut"), function () { return api("POST", "logout", {}); }, refresh);
-    }));
+    }), "logout"));
     acct.append(el("div", "", st.email || ""));
     root.append(acct);
 
     var psec = section(t("project.heading"), null, "projects", t("loading.projects"));
-    var sel = el("select").addClass("enb-guard");
+    var sel = foc(el("select").addClass("enb-guard"), "project-select");
     sel.append(el("option", "", t("project.select")).val(""));
     S.projects.forEach(function (p) { sel.append(el("option", "", titleOf(p)).val(p.id)); });
     sel.val(st.projectId || "");
@@ -339,8 +357,8 @@
 
   function renderLogin() {
     var sec = section(t("login.heading"));
-    var email = el("input").attr({ type: "email", placeholder: t("login.email"), autocomplete: "username" }).val(S.draft.email);
-    var pw = el("input").attr({ type: "password", placeholder: t("login.password"), autocomplete: "current-password" }).val(S.draft.password);
+    var email = el("input").attr({ type: "email", placeholder: t("login.email"), autocomplete: "username", "data-focus": "login-email" }).val(S.draft.email);
+    var pw = el("input").attr({ type: "password", placeholder: t("login.password"), autocomplete: "current-password", "data-focus": "login-password" }).val(S.draft.password);
     email.on("input", function () { S.draft.email = email.val(); });
     pw.on("input", function () { S.draft.password = pw.val(); });
     var msg = el("div");
@@ -356,7 +374,7 @@
     }
     pw.on("keydown", function (e) { if (e.key === "Enter") go(); });
     sec.append(el("div", "enb-row").append(email)).append(el("div", "enb-row").append(pw))
-      .append(el("div", "enb-row").append(btn(t("login.submit"), "primary enb-guard", go))).append(msg);
+      .append(el("div", "enb-row").append(foc(btn(t("login.submit"), "primary enb-guard", go), "login-submit"))).append(msg);
     root.append(sec);
   }
 
@@ -371,12 +389,12 @@
     S.flows.forEach(function (f) {
       var row = el("div", "enb-row").append(el("span", "enb-grow", titleOf(f)));
       if (st.openFlow && st.openFlow.id === f.id) row.append(badge(t("common.open"), "good"));
-      else row.append(btn(t("common.open"), "enb-guard", function () { openFlow(f); }));
+      else row.append(foc(btn(t("common.open"), "enb-guard", function () { openFlow(f); }), "open-" + f.id));
       sec.append(row);
     });
     if (st.hasBackup) {
       sec.append(el("div", "enb-row").append(el("span", "enb-grow enb-sub", t("flows.backupNote")))
-        .append(btn(t("flows.restore"), "enb-guard", restoreBackup)));
+        .append(foc(btn(t("flows.restore"), "enb-guard", restoreBackup), "restore")));
     }
     sec.append(errRetry("flows", loadFlows));
     root.append(sec);
@@ -411,7 +429,7 @@
 
   function renderVersions() {
     var open = isVersionsOpen();
-    var toggle = el("span", "enb-toggle").attr({ role: "button", tabindex: 0, "aria-expanded": open ? "true" : "false", title: open ? t("versions.collapse") : t("versions.expand") })
+    var toggle = el("span", "enb-toggle").attr({ "data-focus": "versions-toggle", role: "button", tabindex: 0, "aria-expanded": open ? "true" : "false", title: open ? t("versions.collapse") : t("versions.expand") })
       .append(el("i", "fa " + (open ? "fa-angle-down" : "fa-angle-right")).attr("aria-hidden", "true"))
       .append(el("span", "", t("versions.heading")));
     function flip() {
@@ -427,15 +445,15 @@
     var sec = el("div", "enb-sec");
     var h = el("h4").append(toggle);
     if (S.loading.versions) h.append(loadingLine(t("loading.versions")));
-    if (open) h.append(btn(t("common.create"), "enb-guard", createVersionDialog));
+    if (open) h.append(foc(btn(t("common.create"), "enb-guard", createVersionDialog), "version-create"));
     sec.append(h);
     if (!open) { root.append(sec); return; }
-        S.versions.forEach(function (v) {
+    S.versions.forEach(function (v) {
       var row = el("div", "enb-row");
       var info = el("span", "enb-grow").append(el("div", "", titleOf(v)));
       var sub = [v.comment || v.description, v.createdAt].filter(Boolean).join(" - ");
       if (sub) info.append(el("div", "enb-sub", sub));
-      row.append(info).append(btn(t("common.view"), "", function () { viewVersion(v); }));
+      row.append(info).append(foc(btn(t("common.view"), "", function () { viewVersion(v); }), "view-" + v.id));
       sec.append(row);
     });
     if (S.versionsLoaded && !S.versions.length && !S.error.versions && !S.loading.versions) sec.append(el("div", "enb-sub", t("versions.none")));
@@ -480,7 +498,7 @@
 
   function renderAgents() {
     var st = S.status;
-    var sec = section(t("agents.heading"), btn(t("common.deploy"), "primary enb-guard", deployDialog), "agents", t("loading.agents"));
+    var sec = section(t("agents.heading"), foc(btn(t("common.deploy"), "primary enb-guard", deployDialog), "agents-deploy"), "agents", t("loading.agents"));
     S.agents.forEach(function (a) {
       var row = el("div", "enb-row");
       var info = el("span", "enb-grow").append(el("div", "", a.title || a.identifier || a.id));
@@ -494,9 +512,9 @@
       if (a.overrides) line.append(badge(t("agents.overrides"), "info"));
       info.append(line);
       row.append(info);
-      if (a.keyChanged) row.append(btn(t("agents.forgetKey"), "enb-guard", function () { forgetKeyDialog(a); }));
-      if (st.openFlow) row.append(btn(t("agents.deviceValues"), "", function () { overridesDialog(a); }));
-      if (!a.hasPlugin) row.append(btn(t("common.install"), "enb-guard", function () { installDialog(a); }));
+      if (a.keyChanged) row.append(foc(btn(t("agents.forgetKey"), "enb-guard", function () { forgetKeyDialog(a); }), "forget-" + a.id));
+      if (st.openFlow) row.append(foc(btn(t("agents.deviceValues"), "", function () { overridesDialog(a); }), "values-" + a.id));
+      if (!a.hasPlugin) row.append(foc(btn(t("common.install"), "enb-guard", function () { installDialog(a); }), "install-" + a.id));
       sec.append(row);
     });
     if (!S.agents.length && !S.error.agents && !S.loading.agents) sec.append(el("div", "enb-sub", t("agents.none")));
@@ -566,17 +584,10 @@
   function tmap(table, v) { return table.hasOwnProperty(v) ? t(table[v]) : String(v); }
 
   function deployDialog() {
-    if (!S.versionsLoaded) {
-      loadVersions().always(function () {
-        if (!S.versionsLoaded) { RED.notify(esc(S.error.versions || t("err.unreachable")), "error"); return; }
-        deployDialog();
-      });
-      return;
-    }
-    if (!S.versions.length) { RED.notify(t("versions.createFirst"), "warning"); return; }
     if (!S.agents.length) { RED.notify(t("deploy.noAgents"), "warning"); return; }
+    // The version list is always re-read when the dialog opens (it may be stale or never loaded).
     var vsel = el("select");
-    S.versions.forEach(function (v) { vsel.append(el("option", "", titleOf(v)).val(v.id)); });
+    var vload = el("div", "enb-row").append(loadingLine(t("loading.versions")));
     var checks = {};
     var list = el("div");
     S.agents.forEach(function (a) {
@@ -594,11 +605,12 @@
     var progress = el("div");
     var msg = el("div");
     var stopPoll = null;
-    var c = el("div").append(el("div", "enb-row").append(vsel)).append(list).append(warn).append(msg).append(progress);
+    var c = el("div").append(vload).append(el("div", "enb-row").append(vsel)).append(list).append(warn).append(msg).append(progress);
     var d = dialog(t("deploy.title"), c, [
       { text: t("common.close"), click: function (dd) { dd.dialog("close"); } },
       { text: t("common.deploy"), guard: true, click: function () {
         msg.empty();
+        if (!vsel.val()) { msg.append(errLine(t("versions.createFirst"))); return; }
         var ids = Object.keys(checks).filter(function (k) { return checks[k].prop("checked"); });
         if (!ids.length) { msg.append(errLine(t("err.selectAgent"))); return; }
         api("POST", "deploy", { versionId: vsel.val(), agentIds: ids }).done(function (r) {
@@ -622,6 +634,12 @@
         }).fail(function (x) { msg.append(errLine(errMsg(x))); });
       } }
     ], { width: 560, onclose: function () { /* polling continues in background; it ends on its own */ } });
+    loadVersions().done(function () {
+      S.versions.forEach(function (v) { vsel.append(el("option", "", titleOf(v)).val(v.id)); });
+      if (!S.versions.length) msg.append(errLine(t("versions.createFirst")));
+    }).fail(function () {
+      msg.append(errLine(S.error.versions || t("err.unreachable")));
+    }).always(function () { vload.remove(); });
     return d;
   }
 

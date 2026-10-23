@@ -71,6 +71,15 @@ describe("brand rule: enebular is always lower case", () => {
     expect(BAD.test(markup)).toBe(false);
   });
 
+  it("the lower-case tab header override is present and scoped to this tab", () => {
+    const html = readFileSync(join(ROOT, "plugin/enebular.html"), "utf8");
+    const style = html.match(/<style>([\s\S]*?)<\/style>/)![1];
+    const rule = style.match(/\.red-ui-sidebar-banner:has\(\.enb-tab-icon\)\s+\.red-ui-sidebar-banner-label\s*\{([^}]*)\}/);
+    expect(rule).not.toBeNull();
+    expect(rule![1]).toMatch(/text-transform:\s*none/);
+    expect(html).toMatch(/iconClass:\s*"[^"]*\benb-tab-icon\b[^"]*"/);
+  });
+
   it("plugin/locales: no capitalised brand in any catalog value", () => {
     for (const lang of readdirSync(join(ROOT, "plugin/locales"))) {
       const raw = readFileSync(join(ROOT, "plugin/locales", lang, "enebular.json"), "utf8");

@@ -11,11 +11,12 @@ export type Job = {
 };
 
 // GET .../agent/:aid/deploys returns { deploys: [{ id, assetVersionId, status, actionType, createdAt, updateTs, ... }] }
-// (verified). A finished deploy has status "deployed"; enebular's API sheet shows "fail" for a failed one.
+// (verified). A finished deploy has status "deployed"; a failed one "deployFail" (verified on a file deploy whose exec
+// exited non-zero, after the agent's own 3 attempts); enebular's API sheet also shows "fail".
 // The same version can be deployed more than once, so only entries created at or after `sinceMs` count,
 // and the newest of them decides.
 const DONE = new Set(["deployed"]);
-const FAILED = new Set(["fail", "failed"]);
+const FAILED = new Set(["fail", "failed", "deployfail"]);
 
 function entryFor(res: unknown, versionId: string, sinceMs: number): { status: string } | undefined {
   const r = res as { deploys?: unknown } | null;

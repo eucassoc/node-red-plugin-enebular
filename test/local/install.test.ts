@@ -19,6 +19,7 @@ type Opts = {
   pubkey?: boolean;
   env?: Record<string, string>;
   failDelete?: boolean;
+  deployStatus?: string; // status of the file deploy record (log line may be missing: enebular drops lines)
 };
 
 function setup(o: Opts) {
@@ -36,6 +37,10 @@ function setup(o: Opts) {
     if (c.method === "POST" && u.endsWith("/assets/AS1/versions")) return { status: 200, body: { id: "V1" } };
     if (c.method === "POST" && u.endsWith("/deploys/file")) { deployed = true; return { status: 200, body: {} }; }
     if (c.method === "DELETE" && u.endsWith("/assets/AS1")) return o.failDelete ? { status: 500, body: {} } : { status: 200, body: {} };
+    if (c.method === "GET" && u.endsWith("/agent/A/deploys")) {
+      const deploys = deployed && o.deployStatus ? [{ assetVersionId: "V1", status: o.deployStatus, createdAt: new Date(clock.t).toISOString(), actionType: "deviceStateFile" }] : [];
+      return { status: 200, body: { deploys } };
+    }
     if (u.endsWith("/agent/A")) return { status: 200, body: { device: { id: "A", deviceInfo: { envVariables: { ...env } } } } };
     if (c.method === "PUT" && u.endsWith("/agent/A/env-variables")) {
       env = { ...(c.body as any).envVariables };
@@ -156,6 +161,23 @@ describe("InstallService", () => {
     expect(job.state).toBe("failed");
     expect(job.detail).toBe("installer asset could not be deleted");
     expect(deletes(t.f)).toHaveLength(3);
+  });
+
+  it("uses the file deploy status when the install log line never arrives", async () => {
+    const ok = setup({ deployStatus: "deployed", pubkey: true });
+    await ok.session.login("a@b.c", "pw");
+    ok.session.setProject("P1");
+    const j1 = await settle(ok.svc, ok.svc.start("A"));
+    expect(j1.state).toBe("done");
+    expect(deletes(ok.f)).toHaveLength(1);
+    const bad = setup({ deployStatus: "deployFail" });
+    await bad.session.login("a@b.c", "pw");
+    bad.session.setProject("P1");
+    const j2 = await settle(bad.svc, bad.svc.start("A"));
+    expect(j2.state).toBe("failed");
+    expect(j2.detail).toMatch(/installer failed/);
+    expect(deletes(bad.f)).toHaveLength(1);
+    expect(bad.envPuts).toHaveLength(0); // no restart after a failed install
   });
 
   it("rejects an invalid agentId", () => {

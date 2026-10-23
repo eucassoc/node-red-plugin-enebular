@@ -28,6 +28,7 @@ describe("isDeployDone / isDeployFailed", () => {
     expect(isDeployDone(null, "V1")).toBe(false);
     expect(isDeployDone([dep("deployed")], "V1")).toBe(false); // not the real shape
     expect(isDeployFailed(deps(dep("fail")), "V1")).toBe(true);
+    expect(isDeployFailed(deps(dep("deployFail")), "V1")).toBe(true); // verified real status
     expect(isDeployFailed(deps(dep("deployed")), "V1")).toBe(false);
   });
   it("ignores deploys of the same version made before `since`, and the newest entry decides", () => {

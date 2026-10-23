@@ -4,7 +4,8 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { createFileVersion, deleteAsset, deployFile, getAgent, getAgentLogs, putAgentEnv, uploadFileAsset } from "../enebular/api";
+import { createFileVersion, deleteAsset, deployFile, getAgent, getAgentDeploys, getAgentLogs, putAgentEnv, uploadFileAsset } from "../enebular/api";
+import { isDeployDone, isDeployFailed } from "./deploy";
 import type { SerialQueue } from "../ops/queue";
 import { LOG_SKEW_MS, logsSince, parsePluginLines } from "./handoff";
 import type { Session } from "./session";
@@ -127,6 +128,13 @@ export class InstallService {
       await this.sleep(this.pollMs);
       const logs = await getAgentLogs(this.s.client(), pid, agentId, { startTime: startedAt - LOG_SKEW_MS, endTime: this.now() });
       result = parsePluginLines(logsSince(logs, startedAt - LOG_SKEW_MS)).install;
+      if (!result) {
+        // enebular's log pipeline can drop lines (verified: ~30 s lost during an install), so the file deploy's own
+        // status is a second signal: the installer exits 0 only after install-ok, non-zero after install-fail.
+        const dep = await getAgentDeploys(this.s.client(), pid, agentId);
+        if (isDeployDone(dep, version.id, startedAt - LOG_SKEW_MS)) result = { ok: true, detail: "installed (deploy status; log line not received)" };
+        else if (isDeployFailed(dep, version.id, startedAt - LOG_SKEW_MS)) result = { ok: false, detail: "installer failed (deploy status; log line not received)" };
+      }
       if (result || this.now() >= deadline) break;
     }
     if (!result) return { ok: false, detail: "install timed out waiting for the agent" };

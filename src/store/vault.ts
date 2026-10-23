@@ -15,6 +15,8 @@ function id(kind: string, v: string): string {
   return v;
 }
 
+const UNSAFE = new Set(["__proto__", "constructor", "prototype"]);
+
 export class Vault {
   constructor(private readonly store: LocalStore) {}
 
@@ -41,9 +43,16 @@ export class Vault {
   resolveFor(flowId: string, agentId: string): Creds {
     const out: Creds = {};
     const shared = this.getShared(flowId);
-    for (const [n, f] of Object.entries(shared)) out[n] = { ...f };
+    for (const [n, f] of Object.entries(shared)) {
+      if (UNSAFE.has(n)) continue;
+      const o: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(f ?? {})) if (!UNSAFE.has(k)) o[k] = v;
+      out[n] = o;
+    }
     for (const [n, f] of Object.entries(this.getOverride(flowId, agentId))) {
-      for (const [k, v] of Object.entries(f)) {
+      if (UNSAFE.has(n)) continue;
+      for (const [k, v] of Object.entries(f ?? {})) {
+        if (UNSAFE.has(k)) continue;
         if (v === "" || v === undefined || v === null) continue;
         (out[n] ??= {})[k] = v;
       }

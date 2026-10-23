@@ -34,13 +34,25 @@ export class LocalStore {
   readJson<T>(rel: string): T | undefined {
     const p = this.path(rel);
     if (!existsSync(p)) return undefined;
+    let parsed: any;
     try {
-      const parsed = JSON.parse(readFileSync(p, "utf8"));
-      if (this.secret === false) return parsed as T;
-      if (!parsed || typeof parsed.$ !== "string") throw new Error("missing encrypted payload");
+      parsed = JSON.parse(readFileSync(p, "utf8"));
+    } catch {
+      throw new Error(`cannot read ${rel}: file is not valid JSON`);
+    }
+    const encrypted = parsed && typeof parsed === "object" && !Array.isArray(parsed) &&
+      Object.keys(parsed).length === 1 && "$" in parsed;
+    if (this.secret === false) {
+      if (encrypted) throw new Error(`cannot read ${rel}: file is encrypted but no credentialSecret is set`);
+      return parsed as T;
+    }
+    if (!encrypted || typeof parsed.$ !== "string") {
+      throw new Error(`cannot read ${rel}: missing encrypted payload`);
+    }
+    try {
       return decryptNr(this.secret, parsed.$) as T;
-    } catch (e) {
-      throw new Error(`cannot read ${rel} (wrong credentialSecret or corrupt file): ${(e as Error).message}`);
+    } catch {
+      throw new Error(`cannot read ${rel}: decryption failed (wrong credentialSecret or corrupt file)`);
     }
   }
 

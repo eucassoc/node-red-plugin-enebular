@@ -79,4 +79,29 @@ describe("Vault", () => {
     expect(() => v.listOverrides("f.1")).toThrow();
     expect(() => v.getShared("")).toThrow();
   });
+  it("encrypted file opened with secret=false throws naming the file", () => {
+    new Vault(new LocalStore(dir, "sec")).setShared("f1", { n1: { user: "a" } });
+    const plain = new LocalStore(dir, false);
+    expect(() => plain.readJson("credentials/f1.json")).toThrow(/credentials\/f1\.json/);
+    expect(() => new Vault(plain).getShared("f1")).toThrow(/f1\.json/);
+  });
+  it("ignores prototype-polluting keys", () => {
+    const store = new LocalStore(dir, false);
+    mkdirSync(join(dir, ".enebular/credentials/f1/agents"), { recursive: true });
+    writeFileSync(join(dir, ".enebular/credentials/f1.json"), '{"__proto__":{"x":1},"n1":{"__proto__":{"y":2},"constructor":"c","u":"a"}}');
+    writeFileSync(join(dir, ".enebular/credentials/f1/agents/a1.json"), '{"__proto__":{"z":3},"n1":{"__proto__":{"w":4}}}');
+    const r = new Vault(store).resolveFor("f1", "a1");
+    expect(r).toEqual({ n1: { u: "a" } });
+    expect(Object.getPrototypeOf(r)).toBe(Object.prototype);
+    expect(({} as any).x).toBeUndefined();
+    expect((r.n1 as any).y).toBeUndefined();
+  });
+  it("read errors do not leak file content", () => {
+    mkdirSync(join(dir, ".enebular"), { recursive: true });
+    writeFileSync(join(dir, ".enebular/leak.json"), '{"password": "SUPERSECRET" oops');
+    let msg = "";
+    try { new LocalStore(dir, false).readJson("leak.json"); } catch (e) { msg = (e as Error).message; }
+    expect(msg).toMatch(/leak\.json/);
+    expect(msg).not.toContain("SUPERSECRET");
+  });
 });

@@ -67,12 +67,21 @@ describe("bootAgent", () => {
     expect(lines).toContain(P + "cred-ack F1 1001");
   });
 
-  it("only writes creds for node ids in the flow file and overlays existing flows_cred.json (vault wins)", () => {
+  it("only writes creds for node ids in the flow file; a vault node replaces that node's entry, other nodes are kept", () => {
     writeFlows(["n1", "n2"]);
-    writeFileSync(join(dir, "flows_cred.json"), JSON.stringify({ $: encryptNr(SECRET, { n1: { user: "old", extra: "keep" }, n2: { user: "two" } }) }));
+    writeFileSync(join(dir, "flows_cred.json"), JSON.stringify({ $: encryptNr(SECRET, { n1: { user: "old", extra: "stale" }, n2: { user: "two" } }) }));
     boot();
     boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { creds: { n1: { user: "new" }, zz: { user: "other" } } }) });
-    expect(readCred()).toEqual({ n1: { user: "new", extra: "keep" }, n2: { user: "two" } });
+    expect(readCred()).toEqual({ n1: { user: "new" }, n2: { user: "two" } });
+  });
+
+  it("a field cleared locally is cleared on the device (node creds replaced, not merged)", () => {
+    writeFlows(["n1"]);
+    boot();
+    boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { sentAt: 1, creds: { n1: { user: "u", password: "pw" } } }) });
+    expect(readCred()).toEqual({ n1: { user: "u", password: "pw" } });
+    boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { sentAt: 2, creds: { n1: { user: "u" } } }) });
+    expect(readCred()).toEqual({ n1: { user: "u" } });
   });
 
   it("secret=false writes plain flows_cred.json", () => {

@@ -135,7 +135,8 @@ export function bootAgent(o: BootOpts): void {
     }
     const merged: Record<string, any> = Object.create(null);
     for (const [n, v] of Object.entries(base)) if (!UNSAFE.has(n)) merged[n] = v;
-    for (const [n, v] of Object.entries(fromVault)) merged[n] = { ...(merged[n] ?? {}), ...v };
+    // A node the vault knows is REPLACED, not merged: a field cleared locally must disappear on the device too.
+    for (const [n, v] of Object.entries(fromVault)) merged[n] = { ...v };
     const plainObj = { ...merged };
     writeAtomic(credPath, secret === false ? plainObj : { $: encryptNr(secret, plainObj) });
   } catch (e) {

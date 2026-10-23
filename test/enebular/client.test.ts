@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import { EnebularClient, EnebularAuthError, EnebularHttpError } from '../../src/enebular/client';
+import { fakeFetch } from '../helpers/fakeFetch';
+
+const cfg = { baseUrl: 'https://enebular.test/api/v1', email: 'demo@example.com', password: 'pw' };
+const isLogin = (u: string) => u.endsWith('/auth/login');
+
+describe('EnebularClient', () => {
+  it('logs in once and sends Bearer token', async () => {
+    const { fetchImpl, calls } = fakeFetch((c) =>
+      isLogin(c.url) ? { status: 200, body: { token: 'jwt-1' } } : { status: 200, body: { ok: true } },
+    );
+    const client = new EnebularClient(cfg, fetchImpl);
+    await client.request('GET', '/projects/p1');
+    await client.request('GET', '/projects/p1/assets');
+
+    expect(calls.filter((c) => isLogin(c.url))).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      url: 'https://enebular.test/api/v1/auth/login',
+      body: { email: 'demo@example.com', password: 'pw', policy: false },
+    });
+    expect(calls[1].headers.authorization).toBe('Bearer jwt-1');
+    expect(calls[2].headers.authorization).toBe('Bearer jwt-1');
+  });
+
+  it('sends x-source: enebular-webui on login and API calls', async () => {
+    const { fetchImpl, calls } = fakeFetch((c) =>
+      isLogin(c.url) ? { status: 200, body: { token: 't' } } : { status: 200, body: {} },
+    );
+    await new EnebularClient(cfg, fetchImpl).request('GET', '/projects/p1');
+    expect(calls.map((c) => c.headers['x-source'])).toEqual(['enebular-webui', 'enebular-webui']);
+  });
+
+  it('retries once after 401: re-login, PUT exactly twice', async () => {
+    let logins = 0;
+    let puts = 0;
+    const { fetchImpl, calls } = fakeFetch((c) => {
+      if (isLogin(c.url)) return { status: 200, body: { token: `jwt-${++logins}` } };
+      puts++;
+      return puts === 1 ? { status: 401 } : { status: 200, body: { ok: true } };
+    });
+    const client = new EnebularClient(cfg, fetchImpl);
+    const res = await client.request<{ ok: boolean }>('PUT', '/projects/p1/flows/f1/source', { flow: [] });
+
+    expect(res).toEqual({ ok: true });
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(2);
+    expect(logins).toBe(2);
+    expect(calls.at(-1)!.headers.authorization).toBe('Bearer jwt-2');
+  });
+
+  it('throws EnebularAuthError on two consecutive 401s', async () => {
+    const { fetchImpl } = fakeFetch((c) => (isLogin(c.url) ? { status: 200, body: { token: 't' } } : { status: 401 }));
+    await expect(new EnebularClient(cfg, fetchImpl).request('GET', '/projects/p1')).rejects.toBeInstanceOf(EnebularAuthError);
+  });
+
+  it('throws EnebularAuthError when login fails', async () => {
+    const { fetchImpl } = fakeFetch(() => ({ status: 403, body: { message: 'no' } }));
+    await expect(new EnebularClient(cfg, fetchImpl).request('GET', '/x')).rejects.toBeInstanceOf(EnebularAuthError);
+  });
+
+  it('throws EnebularHttpError with status and body on non-2xx', async () => {
+    const { fetchImpl } = fakeFetch((c) =>
+      isLogin(c.url) ? { status: 200, body: { token: 't' } } : { status: 404, body: { message: 'Asset not found' } },
+    );
+    const err = (await new EnebularClient(cfg, fetchImpl).request('GET', '/projects/p1/assets/x').catch((e) => e)) as EnebularHttpError;
+    expect(err).toBeInstanceOf(EnebularHttpError);
+    expect(err.status).toBe(404);
+    expect(err.body).toEqual({ message: 'Asset not found' });
+    expect(err.message).toContain('Asset not found');
+  });
+
+  it('appends query parameters', async () => {
+    const { fetchImpl, calls } = fakeFetch((c) =>
+      isLogin(c.url) ? { status: 200, body: { token: 't' } } : { status: 200, body: {} },
+    );
+    await new EnebularClient(cfg, fetchImpl).request('GET', '/projects/p1/logs', undefined, { keyword: 'OTA' });
+    expect(calls[1].url).toBe('https://enebular.test/api/v1/projects/p1/logs?keyword=OTA');
+  });
+
+  it('rejects non-https baseUrl', () => {
+    expect(() => new EnebularClient({ ...cfg, baseUrl: 'http://enebular.test/api/v1' })).toThrow(/https/);
+  });
+});

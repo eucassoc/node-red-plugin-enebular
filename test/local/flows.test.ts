@@ -99,3 +99,77 @@ describe("FlowService", () => {
     expect((await svc.openPayload("F1")).warnings).toEqual([]);
   });
 });
+
+import { versionTitle, VERSION_DESCRIPTION } from "../../src/local/flows";
+
+describe("FlowService.ensureCurrentVersion (deploy-current)", () => {
+  type V = { id: string; createdAt: string; sourceCode: { flow: any[] } };
+  function world(o: { remote: any[]; versions: V[]; failPut?: boolean }) {
+    const state = { remote: o.remote, versions: o.versions };
+    const f = fakeFetch((c: Call) => {
+      if (c.url.endsWith("/auth/login")) return { status: 200, body: { token: "T" } };
+      if (c.method === "GET" && /\/flows\/F1$/.test(c.url)) return { status: 200, body: { assetItem: { sourceCode: { flow: state.remote, packages: {}, credentialIds: [] } } } };
+      if (c.method === "PUT" && c.url.endsWith("/flows/F1/source")) {
+        if (o.failPut) return { status: 500, body: {} };
+        state.remote = (c.body as any).flow; return { status: 200, body: {} };
+      }
+      if (c.method === "GET" && /\/flows\/F1\/versions/.test(c.url)) return { status: 200, body: { items: state.versions, pageCount: 1 } };
+      if (c.method === "POST" && c.url.endsWith("/flows/F1/versions")) return { status: 200, body: { id: "VNEW" } };
+      return { status: 404, body: {} };
+    });
+    const store = new LocalStore(dir, "sec");
+    const session = new Session(store, f.fetchImpl);
+    const vault = new Vault(store);
+    return { f, session, vault, svc: new FlowService(session, vault, new SerialQueue()) };
+  }
+  const ready = async (w: ReturnType<typeof world>) => { await w.session.login("a@b.c", "pw"); w.session.setProject("P1"); };
+  const NOW = new Date(2026, 9, 23, 7, 5);
+  const local = [{ id: "a", type: "t", z: 1 }];
+  const creds = (id: string) => (id === "a" ? { password: "pw" } : undefined);
+  const puts = (w: ReturnType<typeof world>) => w.f.calls.filter((c) => c.method === "PUT");
+  const posts = (w: ReturnType<typeof world>) => w.f.calls.filter((c) => c.method === "POST" && c.url.endsWith("/versions"));
+
+  it("title is 'Node-RED YYYY-MM-DD HH:mm' in local time, within 30 characters", () => {
+    expect(versionTitle(NOW)).toBe("Node-RED 2026-10-23 07:05");
+    expect([...versionTitle(NOW)].length).toBeLessThanOrEqual(30);
+  });
+  it("reuses the newest version when it is the same flow; no save, no new version; creds are synced", async () => {
+    const w = world({ remote: local, versions: [
+      { id: "V-old", createdAt: "2026-10-01T00:00:00Z", sourceCode: { flow: [{ id: "a", type: "t", z: 0 }] } },
+      { id: "V-new", createdAt: "2026-10-22T00:00:00Z", sourceCode: { flow: local } },
+    ] });
+    await ready(w);
+    expect(await w.svc.ensureCurrentVersion("F1", local, {}, creds, NOW)).toEqual({ versionId: "V-new", created: false });
+    expect(puts(w)).toEqual([]);
+    expect(posts(w)).toEqual([]);
+    expect(w.vault.getShared("F1")).toEqual({ a: { password: "pw" } });
+  });
+  it("creates a version when the newest one differs (an older same-flow version does not count)", async () => {
+    const w = world({ remote: local, versions: [
+      { id: "V-old", createdAt: "2026-10-01T00:00:00Z", sourceCode: { flow: local } },
+      { id: "V-new", createdAt: "2026-10-22T00:00:00Z", sourceCode: { flow: [{ id: "a", type: "t", z: 9 }] } },
+    ] });
+    await ready(w);
+    expect(await w.svc.ensureCurrentVersion("F1", local, {}, creds, NOW)).toEqual({ versionId: "VNEW", created: true });
+    expect(posts(w)[0].body).toEqual({ title: "Node-RED 2026-10-23 07:05", description: VERSION_DESCRIPTION });
+    expect(VERSION_DESCRIPTION).toBe("deployed from Node-RED (node-red-plugin-enebular)");
+  });
+  it("re-saves first when enebular is stale (the last save failed), then makes the version", async () => {
+    const w = world({ remote: [{ id: "a", type: "t", z: 0 }], versions: [] });
+    await ready(w);
+    const r = await w.svc.ensureCurrentVersion("F1", local, { "node-red-contrib-x": "1.0.0" }, creds, NOW);
+    expect(r).toEqual({ versionId: "VNEW", created: true });
+    expect(puts(w)).toHaveLength(1);
+    expect((puts(w)[0].body as any).packages).toEqual({ "node-red-contrib-x": "1.0.0" });
+    // order: PUT before the version POST
+    expect(w.f.calls.indexOf(puts(w)[0])).toBeLessThan(w.f.calls.indexOf(posts(w)[0]));
+    expect(w.vault.getShared("F1")).toEqual({ a: { password: "pw" } });
+  });
+  it("fails with a clear reason when the re-save fails, creating nothing", async () => {
+    const w = world({ remote: [], versions: [], failPut: true });
+    await ready(w);
+    await expect(w.svc.ensureCurrentVersion("F1", local, {}, creds, NOW)).rejects.toThrow(/could not save the flow to enebular: .*500/);
+    expect(posts(w)).toEqual([]);
+    expect(w.vault.getShared("F1")).toEqual({});
+  });
+});

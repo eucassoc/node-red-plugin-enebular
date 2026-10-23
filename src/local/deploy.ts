@@ -7,9 +7,17 @@ import type { Session } from "./session";
 
 export type AgentJobState = { deploy: string; cred: string };
 export type Job = {
-  state: "deploying" | "handoff" | "done" | "incomplete" | "failed";
+  state: "preparing" | "deploying" | "handoff" | "done" | "incomplete" | "failed";
   perAgent: Record<string, AgentJobState>;
+  /** Version that is being deployed (set once known). */
+  versionId?: string;
+  /** deploy-current: a new version was created for this job (false: the newest one was reused). */
+  versionCreated?: boolean;
+  /** Why the job failed before or during the deploy (method, path and status only for enebular HTTP errors). */
+  error?: string;
 };
+/** What deploy-current needs before the deploy: bring enebular up to date and name the version to deploy. */
+export type PrepareResult = { versionId: string; created: boolean };
 
 // GET .../agent/:aid/deploys returns { deploys: [{ id, assetVersionId, status, actionType, createdAt, updateTs, ... }] }
 // (verified). A finished deploy has status "deployed"; a failed one "deployFail" (verified on a file deploy whose exec
@@ -74,19 +82,33 @@ export class DeployService {
   }
 
   start(fid: string, versionId: string, agentIds: string[]): string {
+    return this.begin(fid, agentIds, "deploying", async () => ({ versionId, created: false }));
+  }
+
+  /** Deploys the current state: `prepare` runs first inside the queue (it must not use the queue itself). */
+  startCurrent(fid: string, agentIds: string[], prepare: () => Promise<PrepareResult>): string {
+    return this.begin(fid, agentIds, "preparing", prepare);
+  }
+
+  private begin(fid: string, agentIds: string[], state: Job["state"], prepare: () => Promise<PrepareResult>): string {
     for (const a of agentIds) if (typeof a !== "string" || !/^[A-Za-z0-9_-]+$/.test(a)) throw new Error(`invalid agentId: ${JSON.stringify(a)}`);
     const jobId = randomBytes(8).toString("hex");
     const job: Job = {
-      state: "deploying",
+      state,
       perAgent: Object.fromEntries(agentIds.map((a) => [a, { deploy: "pending", cred: "pending" }])),
     };
     this.jobs.set(jobId, job);
-    this.q.run(() => this.run(job, fid, versionId, agentIds)).catch(() => { job.state = "failed"; });
+    this.q.run(() => this.run(job, fid, prepare, agentIds)).catch(() => { job.state = "failed"; });
     return jobId;
   }
 
-  private async run(job: Job, fid: string, versionId: string, agentIds: string[]): Promise<void> {
+  private async run(job: Job, fid: string, prepare: () => Promise<PrepareResult>, agentIds: string[]): Promise<void> {
     try {
+      const prepared = await prepare();
+      const versionId = prepared.versionId;
+      job.versionId = versionId;
+      job.versionCreated = prepared.created;
+      job.state = "deploying";
       const pid = this.s.config().projectId;
       if (!pid) throw new Error("no project selected");
       const since = this.now() - CLOCK_SLACK_MS;
@@ -113,8 +135,9 @@ export class DeployService {
         const st = job.perAgent[a];
         if (st.deploy !== "done") { st.cred = "skipped"; bad = true; continue; }
         try {
-          // Nothing to hand over: no env change, no restart, no wait.
-          if (!this.handoff.hasCreds(fid, a)) { st.cred = "none"; continue; }
+          // Nothing to hand over (and nothing handed over before that must be cleared): no env change, no restart, no wait.
+          // After a non-empty handoff, an empty bundle is sent once to clear the device.
+          if (!this.handoff.hasCreds(fid, a) && !this.handoff.wasHandedOff(fid, a)) { st.cred = "none"; continue; }
           st.cred = "sending";
           st.cred = await this.handoff.send(fid, a);
           if (st.cred !== "acked") incomplete = true;
@@ -125,6 +148,7 @@ export class DeployService {
       }
       job.state = bad ? "failed" : incomplete ? "incomplete" : "done";
     } catch (e) {
+      job.error = describeError(e);
       for (const st of Object.values(job.perAgent)) {
         if (st.deploy === "pending") st.deploy = "failed";
         if (st.cred === "pending") st.cred = "skipped";

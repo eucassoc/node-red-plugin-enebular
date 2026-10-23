@@ -43,13 +43,13 @@ describe("isDeployDone / isDeployFailed", () => {
   });
 });
 
-function setup(deploysFor: (aid: string, n: number) => unknown, opts: { failDeploy?: boolean } = {}) {
+function setup(deploysFor: (aid: string, n: number) => unknown, opts: { failDeploy?: boolean; gateLogs?: Promise<void> } = {}) {
   const keyPairs: Record<string, ReturnType<typeof generateKeyPair>> = { A: generateKeyPair(), B: generateKeyPair() };
   const envs: Record<string, Record<string, string>> = { A: {}, B: {} };
   const opened: Record<string, any> = {};
   const polls: Record<string, number> = { A: 0, B: 0 };
   const base = "/projects/P1/execution-environment/agent/";
-  const f = fakeFetch((c: Call) => {
+  const f = fakeFetch(async (c: Call) => {
     if (c.url.endsWith("/auth/login")) return { status: 200, body: { token: "T" } };
     if (c.method === "POST" && c.url.endsWith("/deploys/flow")) return opts.failDeploy ? { status: 500, body: {} } : { status: 200, body: {} };
     const [aid, rest] = (c.url.split(base)[1] ?? "").split("/");
@@ -57,6 +57,7 @@ function setup(deploysFor: (aid: string, n: number) => unknown, opts: { failDepl
     if (c.method === "GET" && rest === undefined) return { status: 200, body: { device: { id: aid, deviceInfo: { envVariables: { ...envs[aid] } } } } };
     if (c.method === "PUT") { envs[aid] = { ...(c.body as any).envVariables }; return { status: 200, body: {} }; }
     if (rest === "logs") {
+      if (opts.gateLogs) await opts.gateLogs;
       const events: any[] = [{ message: `${P}pubkey ${keyPairs[aid].publicKey}`, timestamp: 1 }];
       const sealed = envs[aid].NRPE_PLUGIN_CRED;
       if (sealed) {
@@ -74,9 +75,10 @@ function setup(deploysFor: (aid: string, n: number) => unknown, opts: { failDepl
   vault.setShared("F1", { n1: { password: "seed" } }); // a flow with credentials unless a test replaces it
   const clock = { t: 5_000 };
   const o = { timeoutMs: 60_000, pollMs: 1_000, now: () => clock.t, sleep: async (ms: number) => { clock.t += ms; } };
-  const handoff = new Handoff(session, vault, new AgentKeys(store), o);
+  const plain = new LocalStore(dir, false);
+  const handoff = new Handoff(session, vault, new AgentKeys(store), { ...o, plain });
   const svc = new DeployService(session, new SerialQueue(), handoff, { ...o, timeoutMs: 10_000 });
-  return { f, session, vault, svc, opened, envs, clock };
+  return { f, session, vault, svc, opened, envs, clock, plain };
 }
 const settle = async (svc: DeployService, id: string) => {
   for (let i = 0; i < 200 && !["done", "failed"].includes(svc.job(id)!.state); i++) await new Promise((r) => setTimeout(r, 5));
@@ -131,16 +133,62 @@ describe("DeployService", () => {
     expect(t.opened.B.creds.n1.password).toBe("bee");
     expect(t.f.calls.filter((c) => c.method === "PUT" && c.url.includes("/agent/A/"))).toEqual([]);
   });
-  it("the cred state is sending while the handoff runs", async () => {
-    const t = setup((_a, n) => deps(dep(n < 2 ? "deploying" : "deployed")));
+  it("the cred state is sending while the handoff runs (deterministic: the logs reply is gated)", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const t = setup((_a, n) => deps(dep(n < 2 ? "deploying" : "deployed")), { gateLogs: gate });
     await t.session.login("a@b.c", "pw");
     t.session.setProject("P1");
     t.vault.setShared("F1", { n1: { password: "x" } });
     const id = t.svc.start("F1", "V1", ["A"]);
     const seen = new Set<string>();
-    for (let i = 0; i < 400 && !["done", "failed"].includes(t.svc.job(id)!.state); i++) { seen.add(t.svc.job(id)!.perAgent.A.cred); await new Promise((r) => setTimeout(r, 1)); }
+    for (let i = 0; i < 2000 && !seen.has("sending"); i++) { seen.add(t.svc.job(id)!.perAgent.A.cred); await new Promise((r) => setTimeout(r, 1)); }
     expect(seen.has("pending")).toBe(true);
-    expect(t.svc.job(id)!.perAgent.A.cred).toBe("acked");
+    expect(seen.has("sending")).toBe(true);
+    expect(t.svc.job(id)!.state).not.toBe("done");
+    release();
+    expect((await settle(t.svc, id)).perAgent.A.cred).toBe("acked");
+  });
+  it("stale credentials: after a non-empty handoff, an empty flow sends one empty bundle to clear the device, then the record is dropped", async () => {
+    const t = setup((_a, n) => deps(dep(n < 2 ? "deploying" : "deployed")));
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const rec = () => (t.plain.readJson<Record<string, Record<string, boolean>>>("handed-off.json") ?? {});
+    t.vault.setShared("F1", { n1: { password: "x" } });
+    expect((await settle(t.svc, t.svc.start("F1", "V1", ["A"]))).perAgent.A.cred).toBe("acked");
+    expect(rec()).toEqual({ F1: { A: true } });
+    expect(t.opened.A.creds).toEqual({ n1: { password: "x" } });
+    t.vault.setShared("F1", {}); // the credentials were cleared in the editor
+    const putsBefore = t.f.calls.filter((c) => c.method === "PUT").length;
+    const j2 = await settle(t.svc, t.svc.start("F1", "V1", ["A"]));
+    expect(j2.perAgent.A.cred).toBe("acked");
+    expect(t.opened.A.creds).toEqual({}); // the empty bundle reached the device
+    expect(t.f.calls.filter((c) => c.method === "PUT").length).toBeGreaterThan(putsBefore);
+    expect(rec()).toEqual({});
+    // and now it is a plain skip again
+    const putsAfter = t.f.calls.filter((c) => c.method === "PUT").length;
+    expect((await settle(t.svc, t.svc.start("F1", "V1", ["A"]))).perAgent.A.cred).toBe("none");
+    expect(t.f.calls.filter((c) => c.method === "PUT").length).toBe(putsAfter);
+  });
+  it("deploy-current: prepare runs first (state preparing) and its version is deployed", async () => {
+    const t = setup((_a, n) => deps(dep(n < 2 ? "deploying" : "deployed", "VN")));
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const id = t.svc.startCurrent("F1", ["A"], async () => ({ versionId: "VN", created: true }));
+    expect(t.svc.job(id)!.state).toBe("preparing");
+    const job = await settle(t.svc, id);
+    expect(job).toMatchObject({ state: "done", versionId: "VN", versionCreated: true });
+    expect(t.f.calls.find((c) => c.url.endsWith("/deploys/flow"))!.body).toEqual({ assetId: "F1", assetVersionId: "VN", targetIds: ["A"] });
+  });
+  it("deploy-current: a failing prepare fails the job with the reason and deploys nothing", async () => {
+    const t = setup(() => deps());
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const id = t.svc.startCurrent("F1", ["A"], async () => { throw new Error("could not save the flow to enebular: boom"); });
+    const job = await settle(t.svc, id);
+    expect(job.state).toBe("failed");
+    expect(job.error).toBe("could not save the flow to enebular: boom");
+    expect(t.f.calls.some((c) => c.url.endsWith("/deploys/flow"))).toBe(false);
   });
   it("failed deploy skips handoff for that agent", async () => {
     const t = setup((a) => deps(dep(a === "A" ? "fail" : "deployed")));

@@ -2,7 +2,7 @@ export type Call = { method: string; url: string; headers: Record<string, string
 export type Reply = { status: number; body?: unknown };
 
 /** Scripted fetch: each call takes the next reply whose matcher accepts the request. */
-export function fakeFetch(handler: (call: Call, index: number) => Reply) {
+export function fakeFetch(handler: (call: Call, index: number) => Reply | Promise<Reply>) {
   const calls: Call[] = [];
   const fetchImpl = (async (input: string | URL, init: RequestInit = {}) => {
     const headers = Object.fromEntries(new Headers(init.headers).entries());
@@ -12,7 +12,7 @@ export function fakeFetch(handler: (call: Call, index: number) => Reply) {
     }
     const call: Call = { method: (init.method ?? 'GET').toUpperCase(), url: String(input), headers, body };
     calls.push(call);
-    const reply = handler(call, calls.length - 1);
+    const reply = await handler(call, calls.length - 1);
     return new Response(reply.body === undefined ? null : JSON.stringify(reply.body), {
       status: reply.status,
       headers: { 'content-type': 'application/json' },

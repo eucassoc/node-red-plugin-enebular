@@ -16,6 +16,7 @@ const MAX_ENV_VALUE_BYTES = 8000;
 const REMOVE_ATTEMPTS = 3;
 const REMOVE_RETRY_MS = 1000;
 const ID = /^[A-Za-z0-9_-]+$/;
+const HANDED_OFF_FILE = "handed-off.json";
 /** Agent log timestamps come from another clock: log windows start this much before our own send/start time (R11). */
 export const LOG_SKEW_MS = 60_000;
 /** How far back the pre-handoff key refresh looks for the agent's boot-time pubkey line (keys are stored once learned). */
@@ -143,6 +144,8 @@ export type HandoffResult = "acked" | "timeout" | "no-pubkey" | "key-changed";
 /** Per-agent credential state of a deploy job: pending (not started), sending, none (nothing to send), or a HandoffResult. */
 export type HandoffOpts = {
   warn?: Warn;
+  /** Plain store for handed-off.json: which flow/agent pairs received a non-empty bundle (ids only, no secrets). */
+  plain?: LocalStore;
   /** Records NRPE_PLUGIN_CRED before it is sent, so a sweep removes it if this process stops mid-handoff. */
   pending?: PendingCleanup;
   timeoutMs?: number;
@@ -158,6 +161,9 @@ export class Handoff {
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly pending: PendingCleanup | undefined;
+  private readonly plain: LocalStore | undefined;
+  /** Without a store the pairs are only remembered until the process stops. */
+  private readonly memo: Record<string, Record<string, true>> = {};
 
   constructor(
     private readonly s: Session,
@@ -167,6 +173,7 @@ export class Handoff {
   ) {
     this.warn = opts.warn ?? (() => {});
     this.pending = opts.pending;
+    this.plain = opts.plain;
     this.timeoutMs = opts.timeoutMs ?? 300_000;
     this.pollMs = opts.pollMs ?? 15_000;
     this.now = opts.now ?? Date.now;
@@ -178,6 +185,22 @@ export class Handoff {
     const creds = this.vault.resolveFor(flowId, agentId);
     return Object.values(creds).some((fields) =>
       Object.values(fields ?? {}).some((v) => v !== undefined && v !== null && v !== ""));
+  }
+
+  private handedOff(): Record<string, Record<string, true>> {
+    return this.plain ? (this.plain.readJson<Record<string, Record<string, true>>>(HANDED_OFF_FILE) ?? {}) : this.memo;
+  }
+  /** True when this flow's non-empty credentials were acked by the agent before (so an empty bundle must clear them). */
+  wasHandedOff(flowId: string, agentId: string): boolean {
+    const m = this.handedOff();
+    return Object.prototype.hasOwnProperty.call(m, flowId) && Object.prototype.hasOwnProperty.call(m[flowId], agentId);
+  }
+  private markHandedOff(flowId: string, agentId: string, on: boolean): void {
+    const m = this.handedOff();
+    const cur = Object.prototype.hasOwnProperty.call(m, flowId) ? { ...m[flowId] } : {};
+    if (on) cur[agentId] = true; else delete cur[agentId];
+    if (Object.keys(cur).length) m[flowId] = cur; else delete m[flowId];
+    if (this.plain) this.plain.writeJson(HANDED_OFF_FILE, m);
   }
 
   async send(flowId: string, agentId: string): Promise<HandoffResult> {
@@ -192,6 +215,7 @@ export class Handoff {
     const agent = await getAgent(c, pid, agentId);
 
     const sentAt = this.now();
+    const nonEmpty = this.hasCreds(flowId, agentId);
     const plain = Buffer.from(JSON.stringify({ flowId, sentAt, creds: this.vault.resolveFor(flowId, agentId) }), "utf8");
     // AAD is the agent's key fingerprint (the agent opens with its own fingerprint).
     const bundle = seal(key.publicKey, plain, key.fingerprint);
@@ -212,7 +236,9 @@ export class Handoff {
       throw putErr;
     }
     try {
-      return await this.waitForAck(pid, agentId, flowId, sentAt);
+      const r = await this.waitForAck(pid, agentId, flowId, sentAt);
+      if (r === "acked") this.markHandedOff(flowId, agentId, nonEmpty);
+      return r;
     } finally {
       await this.removeCred(pid, agentId); // throws if it cannot be removed: never report success then
       this.pending?.remove(rec);

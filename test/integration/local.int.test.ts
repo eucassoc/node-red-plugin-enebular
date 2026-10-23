@@ -41,6 +41,10 @@ async function fakeEnebular(): Promise<Fake> {
       if (req.method === "GET" && u.startsWith("/projects/P1/execution-environment/agent/A1/logs/filter?startTime=")) return send(200, { events: [{ message: `[enebular-plugin] pubkey ${AGENT_KEY}`, timestamp: Date.now() }] });
       if (req.method === "GET" && u.startsWith("/projects/P1/execution-environment/agent/A2/logs/filter?")) return send(500, {});
       if (req.method === "PUT" && u === "/projects/P1/flows/F1/source") { puts.push(JSON.parse(b)); return send(200, {}); }
+      if (req.method === "GET" && u.startsWith("/projects/P1/flows/F1/versions")) return send(200, { items: [], pageCount: 1 });
+      if (req.method === "POST" && u === "/projects/P1/flows/F1/versions") { puts.push({ version: JSON.parse(b) }); return send(200, { id: "VN" }); }
+      if (req.method === "POST" && u === "/projects/P1/execution-environment/agent/deploys/flow") { puts.push({ deploy: JSON.parse(b) }); return send(200, {}); }
+      if (req.method === "GET" && u === "/projects/P1/execution-environment/agent/A1/deploys") return send(200, { deploys: [{ id: "d1", assetVersionId: "VN", status: "deployed", createdAt: new Date().toISOString() }] });
       if (req.method === "DELETE" && u === "/projects/P1/assets/AS1") return send(200, {});
       if (req.method === "GET" && u === "/projects/P1/execution-environment/agent/A1") return send(200, { device: { id: "A1", deviceInfo: { envVariables: { ...state.agentEnv } } } });
       if (req.method === "PUT" && u === "/projects/P1/execution-environment/agent/A1/env-variables") {
@@ -226,6 +230,26 @@ describe("local role", () => {
     expect(o.status).toBe(200);
     expect(((await h.call("GET", "/flows")).json as any[]).length).toBe(3);
     expect((await h.call("GET", "/credentials/mqtt-broker/b1")).json.has_password).toBe(true);
+  }, 90_000);
+
+  it("deploy-current reads the deployed flows through the admin API, makes a version of them and deploys it", async () => {
+    const h = await boot();
+    await loggedInAndOpened(h); // the runtime now holds the enebular flow, so the source is already up to date
+    expect((await h.call("POST", "/enebular/deploy-current", { agentIds: [] })).status).toBe(400);
+    expect(await h.rawPost("/enebular/deploy-current")).toBe(415);
+    const r = await h.call("POST", "/enebular/deploy-current", { agentIds: ["A1"] });
+    expect(r.status).toBe(200);
+    let job: any;
+    for (let i = 0; i < 80; i++) {
+      job = (await h.call("GET", `/enebular/jobs/${r.json.jobId}`)).json;
+      if (job.perAgent?.A1?.deploy === "done" || job.state === "failed") break;
+      await new Promise((x) => setTimeout(x, 250));
+    }
+    expect(job).toMatchObject({ versionId: "VN", versionCreated: true });
+    expect(job.perAgent.A1.deploy).toBe("done");
+    expect(h.fake.puts.some((p) => p.version && /^Node-RED \d{4}-\d\d-\d\d \d\d:\d\d$/.test(p.version.title) && p.version.description === "deployed from Node-RED (node-red-plugin-enebular)")).toBe(true);
+    expect(h.fake.puts.find((p) => p.deploy).deploy).toEqual({ assetId: "F1", assetVersionId: "VN", targetIds: ["A1"] });
+    expect(h.fake.puts.some((p) => p.flow)).toBe(false); // no re-save: enebular already equals the deployed flows
   }, 90_000);
 
   it("save strips credentials", async () => {

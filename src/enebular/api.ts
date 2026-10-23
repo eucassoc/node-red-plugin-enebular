@@ -69,6 +69,17 @@ export async function getVersion(c: EnebularClient, pid: string, fid: string, vi
   throw new Error(`version ${vid} not found`);
 }
 
+/** All versions of a flow (every page, capped), each with its sourceCode. */
+export async function listAllVersions(c: EnebularClient, pid: string, fid: string): Promise<VersionItem[]> {
+  const out: VersionItem[] = [];
+  for (let page = 1; page <= 100; page++) {
+    const res = await listVersions(c, pid, fid, page);
+    out.push(...(res?.items ?? []));
+    if (!res?.items?.length || page >= (res.pageCount ?? 1)) break;
+  }
+  return out;
+}
+
 /** enebular rejects a version title over 30 characters with 400 "Exceeded number of characters" (verified, flows and files). */
 export const VERSION_TITLE_MAX = 30;
 function checkTitle(title: string): void {

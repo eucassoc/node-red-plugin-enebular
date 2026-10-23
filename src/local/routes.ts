@@ -121,7 +121,7 @@ export function registerRoutes(RED: RED): void {
     const queue = new SerialQueue();
     const warn = (m: string) => RED.log.warn(`[enebular] ${m}`);
     const keys = new AgentKeys(store, warn);
-    const handoff = new Handoff(session, vault, keys, { warn, pending });
+    const handoff = new Handoff(session, vault, keys, { warn, pending, plain });
     ctx = {
       store, plain, pending, session, vault, queue, keys,
       flows: new FlowService(session, vault, queue),
@@ -441,6 +441,28 @@ export function registerRoutes(RED: RED): void {
     if (!Array.isArray(b.agentIds) || b.agentIds.length === 0) throw new BadRequest("agentIds must be a non-empty array");
     for (const a of b.agentIds) id(a, "agentId");
     return { jobId: x.deploy.start(openFlowId(x), id(b.versionId, "versionId"), b.agentIds as string[]) };
+  });
+  // Deploys the current state: the flows last deployed in this Node-RED (read through the admin API with the caller's
+  // Authorization, like /open), saved to enebular if needed, as the newest or a new version.
+  post("/deploy-current", (req) => {
+    jsonOnly(req);
+    const x = en();
+    const b = body(req);
+    if (!Array.isArray(b.agentIds) || b.agentIds.length === 0) throw new BadRequest("agentIds must be a non-empty array");
+    for (const a of b.agentIds) id(a, "agentId");
+    const pk = b.packages ?? {};
+    if (!isObj(pk)) throw new BadRequest("packages must be an object");
+    const fid = openFlowId(x);
+    const authz = req.headers.authorization;
+    const base = adminBase(RED);
+    const prepare = async () => {
+      const cur = await adminCall(base, "flows", "GET", authz, { "Node-RED-API-Version": "v1" });
+      if (cur.status !== 200) throw new Error(`could not read the deployed flows (HTTP ${cur.status})`);
+      const local = JSON.parse(cur.text) as api.Node[];
+      if (!Array.isArray(local)) throw new Error("could not read the deployed flows");
+      return x.flows.ensureCurrentVersion(fid, local, pk as Record<string, string>, (nid) => RED.nodes.getCredentials(nid));
+    };
+    return { jobId: x.deploy.startCurrent(fid, b.agentIds as string[], prepare) };
   });
   get("/jobs/:id", (req, res) => {
     const x = c();

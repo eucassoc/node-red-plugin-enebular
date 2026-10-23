@@ -68,6 +68,10 @@ export async function ready(w: World) {
 }
 
 describe("parsePluginLines", () => {
+  it("accepts the agent's 'Output: ' prefix on asset-script lines", () => {
+    const r = parsePluginLines([{ message: `Output: ${P}install-ok 1.2.3`, timestamp: 1 }]);
+    expect(r.install).toEqual({ ok: true, detail: "1.2.3" });
+  });
   it("takes the latest pubkey/install and collects acks", () => {
     const r = parsePluginLines([
       { message: `${P}pubkey AAA`, timestamp: 1 },

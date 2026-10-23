@@ -1,0 +1,164 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fakeFetch, Call } from "../helpers/fakeFetch";
+import { LocalStore } from "../../src/store/files";
+import { Session } from "../../src/local/session";
+import { SerialQueue } from "../../src/ops/queue";
+import { InstallService, buildInstaller } from "../../src/local/install";
+
+const P = "[enebular-plugin] ";
+let dir: string;
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "enb-")); });
+
+type Opts = {
+  installLine?: string; // log line appended after deploy
+  pubkey?: boolean;
+  env?: Record<string, string>;
+  failDelete?: boolean;
+};
+
+function setup(o: Opts) {
+  const clock = { t: 1_000_000 };
+  let env: Record<string, string> = { ...(o.env ?? { FOO: "bar" }) };
+  const envPuts: Record<string, string>[] = [];
+  let deployed = false;
+  let restarted = false;
+  const f = fakeFetch((c: Call) => {
+    const u = c.url;
+    if (u.endsWith("/auth/login")) return { status: 200, body: { token: "T" } };
+    if (u === "https://storage.test/u") return { status: 200, body: {} };
+    if (u.endsWith("/assets/upload-info")) return { status: 200, body: { url: "https://storage.test/u", key: "K" } };
+    if (c.method === "POST" && new URL(u).pathname.endsWith("/projects/P1/assets")) return { status: 200, body: { id: "AS1" } };
+    if (c.method === "POST" && u.endsWith("/assets/AS1/versions")) return { status: 200, body: { id: "V1" } };
+    if (c.method === "POST" && u.endsWith("/deploys/file")) { deployed = true; return { status: 200, body: {} }; }
+    if (c.method === "DELETE" && u.endsWith("/assets/AS1")) return o.failDelete ? { status: 500, body: {} } : { status: 200, body: {} };
+    if (u.endsWith("/agent/A")) return { status: 200, body: { envVariables: { ...env } } };
+    if (c.method === "PUT" && u.endsWith("/agent/A/env-variables")) {
+      env = { ...(c.body as any).envVariables };
+      envPuts.push(env);
+      if ("ENEBULAR_PLUGIN_RESTART" in env || (env.ENEBULAR_PLUGIN && !o.env?.ENEBULAR_PLUGIN)) restarted = true;
+      return { status: 200, body: {} };
+    }
+    if (u.endsWith("/agent/A/logs")) {
+      const events: any[] = [{ message: `${P}install-ok OLD-STALE`, timestamp: 1 }];
+      if (deployed && o.installLine) events.push({ message: `${P}${o.installLine}`, timestamp: clock.t });
+      if (restarted && o.pubkey) events.push({ message: `${P}pubkey AAAA`, timestamp: clock.t });
+      return { status: 200, body: { logEventsInfo: { events } } };
+    }
+    return { status: 404, body: {} };
+  });
+  const store = new LocalStore(dir, "sec");
+  const session = new Session(store, f.fetchImpl);
+  const svc = new InstallService(session, new SerialQueue(), {
+    build: async () => Buffer.from("SCRIPT"),
+    pollMs: 15_000,
+    installTimeoutMs: 35 * 60_000,
+    pubkeyTimeoutMs: 10 * 60_000,
+    now: () => clock.t,
+    sleep: async (ms) => { clock.t += ms; },
+  });
+  return { f, session, svc, envPuts, getEnv: () => env, clock };
+}
+const settle = async (svc: InstallService, id: string) => {
+  for (let i = 0; i < 400 && !["done", "failed"].includes(svc.job(id)!.state); i++) await new Promise((r) => setTimeout(r, 5));
+  return svc.job(id)!;
+};
+const deletes = (f: { calls: Call[] }) => f.calls.filter((c) => c.method === "DELETE");
+
+describe("InstallService", () => {
+  it("deletes asset on success", async () => {
+    const t = setup({ installLine: "install-ok 0.1.0", pubkey: true });
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const id = t.svc.start("A");
+    expect(id).toMatch(/^[0-9a-f]{16,}$/);
+    const job = await settle(t.svc, id);
+    expect(job.state).toBe("done");
+    expect(deletes(t.f)).toHaveLength(1);
+    const up = t.f.calls.find((c) => c.method === "POST" && new URL(c.url).pathname.endsWith("/projects/P1/assets"))!.body as any;
+    expect(up.sourceCode.fileTypeConfig).toMatchObject({ filename: "enebular-plugin-installer.sh", execConfig: { args: "", maxTime: 1800 } });
+    expect(up.sourceCode.destPath).toBe("enebular-plugin");
+    const dc = t.f.calls.find((c) => c.url.endsWith("/deploys/file"))!;
+    expect(dc.body).toEqual({ assetId: "AS1", assetVersionId: "V1", targetIds: ["A"] });
+    expect(t.getEnv()).toEqual({ FOO: "bar", ENEBULAR_PLUGIN: "1" });
+  });
+
+  it("adds then removes ENEBULAR_PLUGIN_RESTART when the marker already exists", async () => {
+    const t = setup({ installLine: "install-ok 0.1.0", pubkey: true, env: { FOO: "bar", ENEBULAR_PLUGIN: "1" } });
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const job = await settle(t.svc, t.svc.start("A"));
+    expect(job.state).toBe("done");
+    expect(t.envPuts).toHaveLength(2);
+    expect(t.envPuts[0]).toMatchObject({ FOO: "bar", ENEBULAR_PLUGIN: "1" });
+    expect(Number(t.envPuts[0].ENEBULAR_PLUGIN_RESTART)).toBeGreaterThan(0);
+    expect(t.getEnv()).toEqual({ FOO: "bar", ENEBULAR_PLUGIN: "1" });
+    expect(t.envPuts.every((e) => Object.keys(e).length > 0)).toBe(true);
+  });
+
+  it("deletes asset on failure and timeout", async () => {
+    const t = setup({ installLine: "install-fail npm install" });
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const job = await settle(t.svc, t.svc.start("A"));
+    expect(job.state).toBe("failed");
+    expect(job.detail).toContain("npm install");
+    expect(deletes(t.f)).toHaveLength(1);
+    expect(t.envPuts).toHaveLength(0);
+
+    const t2 = setup({});
+    await t2.session.login("a@b.c", "pw");
+    t2.session.setProject("P1");
+    const job2 = await settle(t2.svc, t2.svc.start("A"));
+    expect(job2.state).toBe("failed");
+    expect(job2.detail).toMatch(/timed out/);
+    expect(deletes(t2.f)).toHaveLength(1);
+    expect(t2.clock.t - 1_000_000).toBeGreaterThanOrEqual(35 * 60_000);
+  });
+
+  it("removes the restart marker and fails when the pubkey never appears", async () => {
+    const t = setup({ installLine: "install-ok 0.1.0", env: { ENEBULAR_PLUGIN: "1" } });
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const job = await settle(t.svc, t.svc.start("A"));
+    expect(job.state).toBe("failed");
+    expect(t.getEnv()).toEqual({ ENEBULAR_PLUGIN: "1" });
+    expect(deletes(t.f)).toHaveLength(1);
+  });
+
+  it("fails the job when the asset cannot be deleted", async () => {
+    const t = setup({ installLine: "install-ok 0.1.0", pubkey: true, failDelete: true });
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const job = await settle(t.svc, t.svc.start("A"));
+    expect(job.state).toBe("failed");
+    expect(job.detail).toBe("installer asset could not be deleted");
+    expect(deletes(t.f)).toHaveLength(3);
+  });
+
+  it("rejects an invalid agentId", () => {
+    const t = setup({});
+    expect(() => t.svc.start("../x")).toThrow(/invalid agentId/);
+  });
+});
+
+describe("buildInstaller", () => {
+  it("payload extracts to a valid tarball", async () => {
+    const pkg = mkdtempSync(join(tmpdir(), "enb-pkg-"));
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "tiny-plugin", version: "9.9.9", files: ["installer"] }));
+    mkdirSync(join(pkg, "installer"));
+    cpSync(resolve(__dirname, "../../installer/install.sh"), join(pkg, "installer/install.sh"));
+    const buf = await buildInstaller(pkg);
+    const file = join(dir, "inst.sh");
+    writeFileSync(file, buf);
+    const head = readFileSync(resolve(__dirname, "../../installer/install.sh"), "utf8");
+    expect(buf.toString("utf8").startsWith(head)).toBe(true);
+    expect(buf.toString("utf8").split("\n").filter((l) => l === "__PAYLOAD__")).toHaveLength(1);
+    // $0 is the script path when passed after -c's command string
+    const r = spawnSync("bash", ["-c", `sed -n '/^__PAYLOAD__$/,$p' "$0" | tail -n +2 | (base64 -d 2>/dev/null || base64 -D) > out.tgz && tar -xzOf out.tgz package/package.json`, file], { cwd: dir, encoding: "utf8" });
+    expect(JSON.parse(r.stdout).version).toBe("9.9.9");
+  });
+});

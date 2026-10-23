@@ -1,0 +1,143 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import { spawnSync } from "node:child_process";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const SCRIPT = readFileSync(resolve(__dirname, "../../installer/install.sh"), "utf8");
+const PAYLOAD = Buffer.from("not-really-a-tarball").toString("base64");
+
+let root: string;
+let assets: string;
+let bin: string;
+
+function exe(path: string, body: string) {
+  writeFileSync(path, `#!/bin/sh\n${body}\n`);
+  chmodSync(path, 0o755);
+}
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "enb-inst-"));
+  const nr = join(root, "node-red");
+  mkdirSync(join(nr, "node_modules/.bin"), { recursive: true });
+  mkdirSync(join(nr, ".node-red-config"), { recursive: true });
+  writeFileSync(join(nr, "package.json"), '{"name":"old"}');
+  writeFileSync(join(nr, "package-lock.json"), '{"lock":"old"}');
+  writeFileSync(join(nr, "node_modules/.bin/node-red"), "OLD");
+  writeFileSync(join(nr, ".node-red-config/settings.js"), "// old settings");
+  writeFileSync(join(nr, ".node-red-config/package.json"), '{"dependencies":{"dyn":"1.0.0"}}');
+  assets = join(root, "ports/awsiot/assets");
+  mkdirSync(join(assets, "enebular-plugin"), { recursive: true });
+  writeFileSync(join(assets, "enebular-plugin/install.sh"), `${SCRIPT}\n__PAYLOAD__\n${PAYLOAD}\n`);
+  bin = join(root, "fakebin");
+  mkdirSync(bin);
+  exe(join(bin, "node"), 'echo "${FAKE_NODE_V:-v22.17.1}"');
+  exe(
+    join(bin, "npm"),
+    `[ -n "$FAKE_NPM_FAIL" ] && exit 1
+mkdir -p node_modules/.bin node_modules/node-red-plugin-enebular
+echo NEW > node_modules/.bin/node-red; chmod +x node_modules/.bin/node-red
+echo '{"name":"node-red-plugin-enebular","version":"0.1.0"}' > node_modules/node-red-plugin-enebular/package.json
+echo "$@" > npm-args.txt`,
+  );
+});
+
+function run(env: Record<string, string> = {}, layout: "assets-env" | "script-dir" | "none" = "assets-env") {
+  const e: Record<string, string> = { PATH: `${bin}:${process.env.PATH}`, HOME: root, ...env };
+  if (layout === "assets-env") e.ENEBULAR_ASSETS_DATA_PATH = assets;
+  const r = spawnSync("bash", [join(assets, "enebular-plugin/install.sh")], { env: e, cwd: join(assets, "enebular-plugin"), encoding: "utf8" });
+  return { code: r.status, out: `${r.stdout}${r.stderr}` };
+}
+const nr = () => join(root, "node-red");
+
+describe("install.sh", () => {
+  it("swaps node_modules and writes settings", () => {
+    const r = run();
+    expect(r.out).toContain("[enebular-plugin] install-ok 0.1.0");
+    expect(r.code).toBe(0);
+    expect(readFileSync(join(nr(), "node_modules/.bin/node-red"), "utf8")).toBe("NEW\n");
+    const settings = readFileSync(join(nr(), ".node-red-config/settings.js"), "utf8");
+    expect(settings).toContain("userDir: __dirname");
+    expect(settings).toContain("httpAdminRoot: false");
+    expect(settings).toContain('enebular: { role: "agent" }');
+    expect(JSON.parse(readFileSync(join(nr(), "package.json"), "utf8"))).toEqual({
+      dependencies: { "node-red": "5.0.9", "node-red-plugin-enebular": "file:./plugin.tgz" },
+    });
+    const backups = readdirSync(nr()).filter((n) => n.startsWith(".enebular-backup-"));
+    expect(backups).toHaveLength(1);
+    expect(readFileSync(join(nr(), backups[0], "node_modules/.bin/node-red"), "utf8")).toBe("OLD");
+    expect(readFileSync(join(nr(), backups[0], "settings.js"), "utf8")).toBe("// old settings");
+    expect(readFileSync(join(nr(), backups[0], "package.json"), "utf8")).toBe('{"name":"old"}');
+    expect(existsSync(join(nr(), ".enebular-staging"))).toBe(false);
+  });
+
+  it("passes the documented npm flags", () => {
+    exe(join(bin, "npm"), `echo "$@" > "${root}/args.txt"\nmkdir -p node_modules/.bin; : > node_modules/.bin/node-red; chmod +x node_modules/.bin/node-red`);
+    run();
+    expect(readFileSync(join(root, "args.txt"), "utf8").trim()).toBe("install --omit=dev --no-audit --no-fund");
+  });
+
+  it("keeps dynamic deps package.json untouched", () => {
+    run();
+    expect(readFileSync(join(nr(), ".node-red-config/package.json"), "utf8")).toBe('{"dependencies":{"dyn":"1.0.0"}}');
+  });
+
+  it("refuses custom NODE_RED_COMMAND", () => {
+    const r = run({ NODE_RED_COMMAND: "node-red -s custom.js" });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("[enebular-plugin] install-fail custom NODE_RED_COMMAND");
+    expect(readFileSync(join(nr(), "node_modules/.bin/node-red"), "utf8")).toBe("OLD");
+  });
+
+  it("refuses node older than 22.9", () => {
+    for (const v of ["v20.0.0", "v22.8.0"]) {
+      const r = run({ FAKE_NODE_V: v });
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("[enebular-plugin] install-fail node too old");
+    }
+    expect(run({ FAKE_NODE_V: "v22.9.0" }).code).toBe(0);
+  });
+
+  it("rolls back when npm fails", () => {
+    const r = run({ FAKE_NPM_FAIL: "1" });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("[enebular-plugin] install-fail npm install");
+    expect(r.out).not.toContain("install-ok");
+    expect(readFileSync(join(nr(), "node_modules/.bin/node-red"), "utf8")).toBe("OLD");
+    expect(readFileSync(join(nr(), ".node-red-config/settings.js"), "utf8")).toBe("// old settings");
+    expect(readFileSync(join(nr(), "package.json"), "utf8")).toBe('{"name":"old"}');
+    expect(existsSync(join(nr(), ".enebular-staging"))).toBe(false);
+  });
+
+  it("rolls back a failure after the swap", () => {
+    // settings.js dir becomes unwritable-by-replacement: make settings.js a directory so the rewrite fails
+    exe(join(bin, "npm"), `mkdir -p node_modules/.bin; : > node_modules/.bin/node-red; chmod +x node_modules/.bin/node-red\nrm -rf "${nr()}/.node-red-config/settings.js"; mkdir "${nr()}/.node-red-config/settings.js"`);
+    const r = run();
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("install-fail");
+    expect(readFileSync(join(nr(), "node_modules/.bin/node-red"), "utf8")).toBe("OLD");
+  });
+
+  it("fails when the new node-red binary is missing", () => {
+    exe(join(bin, "npm"), "mkdir -p node_modules");
+    const r = run();
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("install-fail verify");
+    expect(readFileSync(join(nr(), "node_modules/.bin/node-red"), "utf8")).toBe("OLD");
+  });
+
+  it("resolves the agent root from the script directory, and from AGENT_ROOT", () => {
+    expect(run({}, "script-dir").code).toBe(0);
+    const other = mkdtempSync(join(tmpdir(), "enb-other-"));
+    cpSync(nr(), join(other, "node-red"), { recursive: true });
+    const r = run({ AGENT_ROOT: other });
+    expect(r.code).toBe(0);
+    expect(readFileSync(join(other, "node-red/node_modules/.bin/node-red"), "utf8")).toBe("NEW\n");
+  });
+
+  it("fails when the agent root has no node-red/package.json", () => {
+    const r = run({ AGENT_ROOT: root + "/nowhere" });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("install-fail agent root not found");
+  });
+});

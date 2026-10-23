@@ -70,6 +70,12 @@ describe('api routes', () => {
     expect(res).toEqual({ flow: [{ id: 'n', type: 't' }] });
   });
 
+  it('createFileVersion posts to assets/:aid/versions', async () => {
+    const { client, calls } = setup({ id: 'v1' });
+    expect(await api.createFileVersion(client, 'p1', 'a1', 't', 'd')).toEqual({ id: 'v1' });
+    expect(calls[1]).toMatchObject({ method: 'POST', url: `${base}/projects/p1/assets/a1/versions`, body: { title: 't', description: 'd' } });
+  });
+
   it('createVersion posts title and description to flows/:fid/versions', async () => {
     const { client, calls } = setup({ id: 'v9' });
     expect(await api.createVersion(client, 'p1', 'f1', 'demo', 'desc')).toEqual({ id: 'v9' });

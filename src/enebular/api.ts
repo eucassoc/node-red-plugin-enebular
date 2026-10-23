@@ -60,6 +60,11 @@ export function createVersion(c: EnebularClient, pid: string, fid: string, title
   return c.request<{ id: string }>('POST', `/projects/${pid}/flows/${fid}/versions`, { title, description });
 }
 
+// UNVERIFIED: confirm in Task 10 (file assets use /assets/:aid/versions as in mcp-enebular; flows use /flows/:fid/versions)
+export function createFileVersion(c: EnebularClient, pid: string, assetId: string, title: string, description: string) {
+  return c.request<{ id: string }>('POST', `/projects/${pid}/assets/${assetId}/versions`, { title, description });
+}
+
 export async function listAgents(c: EnebularClient, pid: string): Promise<AgentRef[]> {
   const res = await c.request<unknown>('GET', agentBase(pid));
   return (Array.isArray(res) ? res : ((res as { items?: unknown[] })?.items ?? [])) as AgentRef[];

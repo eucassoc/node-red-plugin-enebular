@@ -25,7 +25,8 @@ export function parsePluginLines(logs: { message: string; timestamp: number }[])
   const ordered = logs.map((l, i) => ({ l, i })).sort((a, b) => a.l.timestamp - b.l.timestamp || a.i - b.i);
   for (const { l } of ordered) {
     for (const raw of String(l.message).split("\n")) {
-      const line = raw.trim();
+      // The agent logs asset-script output as "Output: <line>" (file-asset execSpawn), so accept that prefix too.
+      const line = raw.trim().replace(/^Output:\s+/, "");
       if (!line.startsWith(PREFIX)) continue;
       const rest = line.slice(PREFIX.length);
       const sp = rest.indexOf(" ");

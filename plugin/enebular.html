@@ -18,6 +18,8 @@
 .enb-busy.on { display: inline; }
 /* Node-RED upper-cases every sidebar banner label; the brand name is always lower case, so undo that for this tab only. */
 .red-ui-sidebar-banner:has(.enb-tab-icon) .red-ui-sidebar-banner-label { text-transform: none; }
+.enb-toggle { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; user-select: none; }
+.enb-toggle i { width: 10px; text-align: center; }
 .enb-dlg table { width: 100%; border-collapse: collapse; }
 .enb-dlg td, .enb-dlg th { padding: 3px 4px; text-align: left; vertical-align: middle; }
 .enb-dlg pre { max-height: 55vh; overflow: auto; background: #f6f6f6; padding: 6px; font-size: 11px; white-space: pre-wrap; word-break: break-all; }
@@ -41,7 +43,7 @@
   function badge(text, kind) { return el("span", "enb-badge " + (kind || ""), text); }
   /** Message catalog: plugin/locales/<lang>/enebular.json, namespace = "<npm module>/<plugin file name>" (Node-RED registry/lib/loader.js). */
   var NS = "node-red-plugin-enebular/enebular:";
-  /** Translate a key. Interpolated values are not HTML-escaped (the editor sets escapeValue:false); esc() them before RED.notify. */
+  /** Translate a key. The editor's i18next uses __name__ placeholders and does not HTML-escape values (escapeValue:false): esc() them before RED.notify. */
   function t(key, vars) { return RED._(NS + key, vars); }
   /** Marks a key that is translated later (dynamic lookup tables); returns the key. */
   function tk(key) { return key; }
@@ -135,7 +137,17 @@
   }
 
   // ---------- state ----------
-  var S = { status: null, projects: [], flows: [], versions: [], agents: [], error: {} };
+  var S = { status: null, projects: [], flows: [], versions: [], versionsLoaded: false, agents: [], error: {} };
+  // The Versions section is collapsed by default; the choice is remembered for this browser session only.
+  var VERSIONS_OPEN_KEY = "enebular.versionsOpen";
+  function versionsOpen() {
+    try { return sessionStorage.getItem(VERSIONS_OPEN_KEY) === "1"; } catch (e) { return false; }
+  }
+  function setVersionsOpen(open) {
+    try { sessionStorage.setItem(VERSIONS_OPEN_KEY, open ? "1" : "0"); } catch (e) { /* storage unavailable: state is per page load */ }
+  }
+  var versionsOpenFallback = false; // used when sessionStorage is unavailable
+  function isVersionsOpen() { return versionsOpen() || versionsOpenFallback; }
   var root;
 
   // ---------- packages ----------
@@ -188,16 +200,22 @@
   function loadLists() {
     var st = S.status;
     var jobs = [];
-    S.projects = []; S.flows = []; S.versions = []; S.agents = [];
+    S.projects = []; S.flows = []; S.versions = []; S.versionsLoaded = false; S.agents = [];
     if (!st || !st.loggedIn) return $.Deferred().resolve().promise();
     jobs.push(api("GET", "projects").done(function (r) { S.projects = items(r); S.error.projects = null; }).fail(function (x) { S.error.projects = errMsg(x); }));
     if (st.projectId) {
       jobs.push(api("GET", "flows").done(function (r) { S.flows = items(r); S.error.flows = null; }).fail(function (x) { S.error.flows = errMsg(x); }));
       jobs.push(api("GET", "agents").done(function (r) { S.agents = Array.isArray(r) ? r : []; S.error.agents = null; }).fail(function (x) { S.error.agents = errMsg(x); }));
-      if (st.openFlow) jobs.push(api("GET", "versions").done(function (r) { S.versions = items(r); S.error.versions = null; }).fail(function (x) { S.error.versions = errMsg(x); }));
+      // The version list is only fetched while the Versions section is expanded.
+      if (st.openFlow && isVersionsOpen()) jobs.push(loadVersions());
     }
     return $.when.apply($, jobs.map(function (j) { var d = $.Deferred(); j.always(function () { d.resolve(); }); return d.promise(); }));
   }
+  function loadVersions() {
+    return api("GET", "versions").done(function (r) { S.versions = items(r); S.versionsLoaded = true; S.error.versions = null; })
+      .fail(function (x) { S.error.versions = errMsg(x); });
+  }
+  function renderIfRoot() { if (root && S.status) render(); }
   function refresh() {
     return loadStatus().always(function () { loadLists().always(render); });
   }
@@ -319,7 +337,25 @@
   }
 
   function renderVersions() {
-    var sec = section(t("versions.heading"), btn(t("common.create"), "enb-guard", createVersionDialog));
+    var open = isVersionsOpen();
+    var toggle = el("span", "enb-toggle").attr({ role: "button", tabindex: 0, "aria-expanded": open ? "true" : "false", title: open ? t("versions.collapse") : t("versions.expand") })
+      .append(el("i", "fa " + (open ? "fa-angle-down" : "fa-angle-right")).attr("aria-hidden", "true"))
+      .append(el("span", "", t("versions.heading")));
+    function flip() {
+      var next = !isVersionsOpen();
+      versionsOpenFallback = next;
+      setVersionsOpen(next);
+      if (next && !S.versionsLoaded) { render(); loadVersions().always(render); } else render();
+    }
+    toggle.on("click", flip).on("keydown", function (e) {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); flip(); }
+    });
+    var sec = el("div", "enb-sec");
+    var h = el("h4").append(toggle);
+    if (open) h.append(btn(t("common.create"), "enb-guard", createVersionDialog));
+    sec.append(h);
+    if (!open) { root.append(sec); return; }
+    if (!S.versionsLoaded && !S.error.versions) sec.append(el("div", "enb-sub", t("common.loading")));
     S.versions.forEach(function (v) {
       var row = el("div", "enb-row");
       var info = el("span", "enb-grow").append(el("div", "", titleOf(v)));
@@ -328,7 +364,7 @@
       row.append(info).append(btn(t("common.view"), "", function () { viewVersion(v); }));
       sec.append(row);
     });
-    if (!S.versions.length && !S.error.versions) sec.append(el("div", "enb-sub", t("versions.none")));
+    if (S.versionsLoaded && !S.versions.length && !S.error.versions) sec.append(el("div", "enb-sub", t("versions.none")));
     sec.append(errLine(S.error.versions));
     root.append(sec);
   }
@@ -456,6 +492,13 @@
   function tmap(table, v) { return table.hasOwnProperty(v) ? t(table[v]) : String(v); }
 
   function deployDialog() {
+    if (!S.versionsLoaded) {
+      loadVersions().always(function () {
+        if (!S.versionsLoaded) { RED.notify(esc(S.error.versions || t("err.unreachable")), "error"); return; }
+        renderIfRoot(); deployDialog();
+      });
+      return;
+    }
     if (!S.versions.length) { RED.notify(t("versions.createFirst"), "warning"); return; }
     if (!S.agents.length) { RED.notify(t("deploy.noAgents"), "warning"); return; }
     var vsel = el("select");

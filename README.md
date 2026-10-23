@@ -67,6 +67,7 @@ node-red                                          # 再起動
 
 ### 実行環境上のクレデンシャルについて
 フローのクレデンシャルを一度受け渡したあとは、その実行環境で、そのフローのノードのクレデンシャルは**受け渡しのたびに置き換わるか消えます**。受け取った一式に無いノード（前回の一式にあったノード、またはそのフローファイルにあるノード）の値は消えます。実行環境で直接入れた値や、enebular の `cred` 付きの配信で届いた値も同じです。値を残したいときは、サイドバーの「デバイス固有の値」に入れてください。
+複製したフローがノード ID を共有している場合は、安全側に倒します。あるフローの受け渡しで ID の値を置き換えた・消したあと、その ID は、もう一方のフローの受け渡しが届くまで、そのフロー側の値で上書きされません（意図した動作です）。持ち主の記録（`agent-owners.json`）は、ID がフローファイルにも保管庫にも無くなると消えます。
 
 ### 環境変数（実行環境）
 - `NRPE_PLUGIN=1` … 目印。常に残します（環境変数の一式を空にしないため）。
@@ -154,6 +155,7 @@ The installer asset, `NRPE_PLUGIN_CRED` and `NRPE_PLUGIN_RESTART` are recorded i
 
 ### Credentials on the execution environment
 Once credentials have been handed over for a flow, the credentials of that flow's nodes on that execution environment are **replaced or removed at every handoff**: a node that is not in the received set (a node of the previous set, or any node of the flow file) loses its values. This includes values set directly on the device and values that arrive in an enebular `cred` package. To keep a value, enter it under "device values" in the sidebar.
+Duplicated flows that share node ids fail closed: after one flow's handoff replaced or removed an id, the other flow's vault value for that id is not overlaid until that flow's own bundle arrives (intended). The owner records (`agent-owners.json`) are dropped when an id is in neither the flow file nor any vault entry.
 
 ### Execution environment env variables
 - `NRPE_PLUGIN=1` marks an execution environment with the plugin. It is always kept, so the env set is never empty.

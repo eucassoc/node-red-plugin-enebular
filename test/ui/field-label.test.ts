@@ -96,6 +96,15 @@ describe("fieldLabelFromTemplate edge cases", () => {
     const tpl = `<label for="node-input-a">Fish &amp;lt; Chips &amp; Peas &lt;b&gt;</label>`;
     expect(fieldLabel(tpl, "a", (k) => k, "node-red")).toBe("Fish &lt; Chips & Peas <b>");
   });
+  it("text is decoded exactly once: '&amp;lt;b&amp;gt;' stays the literal text '&lt;b&gt;' when no data-i18n entry resolves", () => {
+    const miss = (k: string) => k;
+    expect(fieldLabel(`<label for="node-input-a" data-i18n="x.none">&amp;lt;b&amp;gt;</label>`, "a", miss, "node-red")).toBe("&lt;b&gt;");
+    expect(fieldLabel(`<label for="node-input-a"><span data-i18n="x.none">&amp;lt;b&amp;gt;</span></label>`, "a", miss, "node-red")).toBe("&lt;b&gt;");
+    expect(fieldLabel(`<label for="node-input-a">&amp;lt;b&amp;gt;</label>`, "a", miss, "node-red")).toBe("&lt;b&gt;");
+    // a translated text and its surroundings are each decoded once too
+    const tr = (k: string) => (k === "node-red:x.t" ? "Fish &amp;lt; Chips" : k);
+    expect(fieldLabel(`<label for="node-input-a">&amp;amp; <span data-i18n="x.t"></span></label>`, "a", tr, "node-red")).toBe("&amp; Fish &lt; Chips");
+  });
   it("[append] / [prepend] add the translation to the existing text; [title] is an attribute and not text", () => {
     const tr = (k: string) => ({ "node-red:x.suffix": " (secret)", "node-red:x.prefix": "My ", "node-red:x.tip": "TIP" } as Record<string, string>)[k] ?? k;
     expect(fieldLabel(`<label for="node-input-a"><span data-i18n="[append]x.suffix">Token</span></label>`, "a", tr, "node-red")).toBe("Token (secret)");

@@ -311,6 +311,8 @@ export class Handoff {
     try {
       await putAgentEnv(c, pid, agentId, { ...agent.envVariables, [ENV_MARK]: "1", [ENV_CRED]: bundle });
     } catch (putErr) {
+      // The PUT may have been applied although it threw: the device may hold the secrets, so a later empty deploy must clear them.
+      if (nonEmpty) this.markHandedOff(flowId, agentId, true);
       try {
         await this.removeCred(pid, agentId);
         this.pending?.remove(rec);

@@ -814,7 +814,10 @@
       var full = k.indexOf(":") === -1 ? ns + ":" + k : k;
       var bare = full.slice(full.indexOf(":") + 1);
       var out = tr(full);
-      return (out === full || out === k || out === bare) ? "" : String(out);
+      if (out === full || out === k || out === bare) return "";
+      out = String(out);
+      // decoded exactly once, here; the edge spaces matter for [append] / [prepend]
+      return (/^\s/.test(out) ? " " : "") + clean(out) + (/\s$/.test(out) ? " " : "");
     }
     // data-i18n="[html]ns:key;[title]other;[append]more": the entries that change the text, applied like jquery-i18next does
     // ([html] / none replace, [append] / [prepend] add to the existing text; attribute targets such as [title] are not text).
@@ -836,14 +839,17 @@
     }
     var openTag = /\bdata-i18n\s*=\s*"([^"]*)"/i.exec(m[1]);
     var inner = m[2].replace(/<i\b[^>]*>[\s\S]*?<\/i>/gi, " ");
-    // nested elements with their own data-i18n are replaced by their text; hidden ones (display:none) are not part of the label
+    // Nested elements with their own data-i18n become tokens (their final text is already decoded); hidden ones
+    // (display:none) are not part of the label. Only the remaining markup text is decoded below, so nothing is decoded twice.
+    var pieces = [];
     inner = inner.replace(/<(\w+)\b([^>]*\bdata-i18n\s*=\s*"([^"]*)"[^>]*)>([\s\S]*?)<\/\1>/gi, function (_all, _tag, attrs, spec, content) {
       if (/display\s*:\s*none/i.test(attrs)) return " ";
-      return " " + apply(spec, clean(content)) + " ";
+      pieces.push(apply(spec, clean(content)));
+      return " \u0001" + (pieces.length - 1) + "\u0001 ";
     });
-    var text = clean(inner);
-    if (openTag) text = clean(apply(openTag[1], text));
-    return text.replace(/\s*[:：]$/, "").trim();
+    var text = clean(inner).replace(/\u0001(\d+)\u0001/g, function (_all, i) { return pieces[Number(i)]; });
+    if (openTag) text = apply(openTag[1], text);
+    return text.replace(/\s+/g, " ").trim().replace(/\s*[:：]$/, "").trim();
   }
   // </label>
   var tplCache = {};

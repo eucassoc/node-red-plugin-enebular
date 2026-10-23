@@ -379,6 +379,18 @@ describe("Handoff", () => {
       expect(await w.handoff.send("F1", "A1")).toBe("timeout");
       expect(w.handoff.wasHandedOff("F1", "A1")).toBe(true);
     });
+    it("a first PUT that throws after a non-empty bundle still marks the pair as handed off (it may have been applied); an empty bundle does not", async () => {
+      const w = world({ dir, ackMode: "match", failPut: [1] });
+      await ready(w);
+      w.vault.setShared("F1", { n1: { password: "x" } });
+      await expect(w.handoff.send("F1", "A1")).rejects.toThrow();
+      expect(w.handoff.wasHandedOff("F1", "A1")).toBe(true);
+      const e = world({ dir: mkdtempSync(join(tmpdir(), "enb-")), ackMode: "match", failPut: [1] });
+      await ready(e);
+      e.vault.setShared("F1", {});
+      await expect(e.handoff.send("F1", "A1")).rejects.toThrow();
+      expect(e.handoff.wasHandedOff("F1", "A1")).toBe(false);
+    });
     it("a stale late ack cannot corrupt handed-off: clear times out, a newer non-empty send is acked, the old chain is superseded", async () => {
       const o: any = { dir, ackMode: "match" };
       const w = world(o);

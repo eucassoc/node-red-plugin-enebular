@@ -127,6 +127,9 @@ export function bootAgent(o: BootOpts): void {
       outKeep(`cred-ack ${received.flowId} ${received.sentAt}`);
     };
 
+    // Ids the bundle's flow had before and no longer has are removals whether or not a flow file exists yet.
+    if (received) for (const n of received.prev) if (!received.keep.has(n)) removals.add(n);
+
     // Collect vault values for node ids present in the flow file.
     const flowPath = resolve(o.userDir, o.flowFile || "flows.json");
     if (!existsSync(flowPath)) return finish(); // nothing to rewrite: the vault holds the values
@@ -141,6 +144,7 @@ export function bootAgent(o: BootOpts): void {
     const owners = meta.readJson<Record<string, string>>(OWNERS_FILE) ?? {};
     if (received) for (const n of [...received.keep, ...removals]) if (!UNSAFE.has(n)) owners[n] = received.flowId; // this bundle takes the ids over
     const fromVault: Creds = {};
+    const vaultIds = new Set<string>(); // every node id any flow's vault entry holds (for pruning the owners)
     for (const f of store.list("credentials")) {
       if (!f.endsWith(".json")) continue;
       const flowId = f.slice(0, -5);
@@ -162,6 +166,7 @@ export function bootAgent(o: BootOpts): void {
         vault.setShared(flowId, plain);
         c = plain;
       }
+      for (const n of Object.keys(c)) vaultIds.add(n);
       for (const [n, v] of Object.entries(c)) {
         if (UNSAFE.has(n) || !ids.has(n) || !isObj(v)) continue;
         // Another flow's vault entry must not bring back a node this bundle's flow just removed or replaced.
@@ -170,6 +175,12 @@ export function bootAgent(o: BootOpts): void {
         if (Object.prototype.hasOwnProperty.call(owners, n) && owners[n] !== flowId) continue;
         fromVault[n] = { ...(fromVault[n] ?? {}), ...v };
       }
+    }
+    // An owner entry whose id is in neither the flow file nor any vault entry has nothing left to protect: forget it.
+    {
+      const persisted = meta.readJson<Record<string, string>>(OWNERS_FILE) ?? {};
+      const pruned = Object.fromEntries(Object.entries(persisted).filter(([n]) => ids.has(n) || vaultIds.has(n)));
+      if (Object.keys(pruned).length !== Object.keys(persisted).length) meta.writeJson(OWNERS_FILE, pruned);
     }
     if (Object.keys(fromVault).length === 0 && removals.size === 0) return finish();
 

@@ -125,6 +125,23 @@ describe("bootAgent", () => {
     boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { flowId: "F2", sentAt: 2, creds: { n2: { user: "two" } } }) });
     expect(readCred()).toEqual({ n2: { user: "two" } });
   });
+  it("owners: removals from the bundle's previous set are recorded even when there is no flow file yet", () => {
+    boot();
+    new Vault(new LocalStore(dir, SECRET)).setShared("F1", { n1: { user: "a" }, n2: { user: "b" } });
+    expect(existsSync(join(dir, "flows.json"))).toBe(false);
+    boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { flowId: "F1", sentAt: 1, creds: { n1: { user: "a2" } } }) });
+    const owners = JSON.parse(readFileSync(join(dir, ".enebular/agent-owners.json"), "utf8"));
+    expect(owners).toEqual({ n1: "F1", n2: "F1" }); // n2 was in the previous set and is gone now
+  });
+  it("owners are pruned when their id is in neither the flow file nor any vault entry (the others stay)", () => {
+    writeFlows(["n1"]);
+    boot();
+    const vault = new Vault(new LocalStore(dir, SECRET));
+    vault.setShared("F2", { n3: { user: "x" } });
+    writeFileSync(join(dir, ".enebular/agent-owners.json"), JSON.stringify({ n1: "F1", n3: "F1", gone: "F1" }));
+    boot();
+    expect(JSON.parse(readFileSync(join(dir, ".enebular/agent-owners.json"), "utf8"))).toEqual({ n1: "F1", n3: "F1" });
+  });
   it("a failed rewrite of flows_cred.json prints an error and does NOT ack (and does not record the replay state)", () => {
     writeFlows(["n1"]);
     writeFileSync(join(dir, "flows_cred.json"), JSON.stringify({ $: encryptNr(SECRET, { n1: { user: "old" } }) }));

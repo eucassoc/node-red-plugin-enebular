@@ -9,6 +9,7 @@ import { Session } from "../../src/local/session";
 import { SerialQueue } from "../../src/ops/queue";
 import { logsSince } from "../../src/local/handoff";
 import { InstallService, buildInstaller, resolveNpm } from "../../src/local/install";
+import { PendingCleanup } from "../../src/local/cleanup";
 
 const P = "[enebular-plugin] ";
 let dir: string;
@@ -31,9 +32,15 @@ function setup(o: Opts) {
   let deployed = false;
   let deployPolls = 0;
   let restarted = false;
+  const pending = new PendingCleanup(new LocalStore(dir, false));
+  const seen: Record<string, unknown[]> = {}; // pending records at the moment of each side effect
+  const snap = (k: string) => { (seen[k] ??= []).push(JSON.parse(JSON.stringify(pending.list()))); };
   const f = fakeFetch((c: Call) => {
     const u = c.url;
     if (u.endsWith("/auth/login")) return { status: 200, body: { token: "T" } };
+    if (u.endsWith("/assets/upload-info")) snap("upload-info");
+    if (c.method === "POST" && u.endsWith("/deploys/file")) snap("deploy");
+    if (c.method === "PUT" && u.endsWith("/agent/A/env-variables")) snap("env-put");
     if (u === "https://storage.test/u") return { status: 200, body: {} };
     if (u.endsWith("/assets/upload-info")) return { status: 200, body: { url: "https://storage.test/u", key: "K" } };
     if (c.method === "POST" && new URL(u).pathname.endsWith("/projects/P1/assets")) return { status: 200, body: { id: "AS1" } };
@@ -67,10 +74,11 @@ function setup(o: Opts) {
     pollMs: 15_000,
     installTimeoutMs: 35 * 60_000,
     pubkeyTimeoutMs: 10 * 60_000,
+    pending,
     now: () => clock.t,
     sleep: async (ms) => { clock.t += ms; },
   });
-  return { f, session, svc, envPuts, getEnv: () => env, clock };
+  return { f, session, svc, envPuts, getEnv: () => env, clock, pending, seen };
 }
 const settle = async (svc: InstallService, id: string) => {
   for (let i = 0; i < 400 && !["done", "failed"].includes(svc.job(id)!.state); i++) await new Promise((r) => setTimeout(r, 5));
@@ -223,6 +231,42 @@ describe("InstallService", () => {
     expect(job.state).toBe("failed");
     expect(job.detail).toBe("enebular POST /projects/P1/execution-environment/agent/deploys/file failed with 500");
     expect(deletes(t.f)).toHaveLength(1);
+  });
+
+  it("records the installer asset before the upload and the restart marker before its PUT; clears both after cleanup", async () => {
+    const t = setup({ installLine: "install-ok 0.1.0", pubkey: true, env: { FOO: "bar", NRPE_PLUGIN: "1" } });
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const job = await settle(t.svc, t.svc.start("A"));
+    expect(job.state).toBe("done");
+    expect(t.seen["upload-info"]).toEqual([[expect.objectContaining({ kind: "asset", projectId: "P1", name: "enebular-plugin-installer.sh" })]]);
+    expect((t.seen["upload-info"][0] as any[])[0].assetId).toBeUndefined();
+    expect(t.seen["deploy"]).toEqual([[expect.objectContaining({ kind: "asset", assetId: "AS1" })]]);
+    // first env PUT adds NRPE_PLUGIN_RESTART: its record already exists
+    expect(t.seen["env-put"][0]).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "env", agentId: "A", vars: ["NRPE_PLUGIN_RESTART"] })]));
+    expect(t.pending.list()).toEqual([]);
+    expect(readFileSync(join(dir, ".enebular", "pending-cleanup.json"), "utf8")).not.toContain('"$"'); // plain JSON
+  });
+
+  it("keeps the asset record (with its id) when the asset cannot be deleted", async () => {
+    const t = setup({ installLine: "install-ok 0.1.0", pubkey: true, failDelete: true });
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    await settle(t.svc, t.svc.start("A"));
+    expect(t.pending.list()).toEqual([expect.objectContaining({ kind: "asset", assetId: "AS1", projectId: "P1" })]);
+  });
+
+  it("drops the asset record when the upload fails before the asset is created", async () => {
+    const t = setup({});
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    (t.svc as any).build = async () => Buffer.from("x");
+    const orig = t.f.fetchImpl;
+    (t.session as any).fetchImpl = (async (u: string, i: RequestInit) => (String(u).endsWith("/upload-info") ? new Response("{}", { status: 500 }) : orig(u, i))) as typeof fetch;
+    (t.session as any).cached = undefined;
+    const job = await settle(t.svc, t.svc.start("A"));
+    expect(job.state).toBe("failed");
+    expect(t.pending.list()).toEqual([]);
   });
 
   it("rejects an invalid agentId", () => {

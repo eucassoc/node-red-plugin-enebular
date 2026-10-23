@@ -207,6 +207,8 @@ export async function uploadFileAsset(
   c: EnebularClient,
   pid: string,
   args: { name: string; data: Buffer; destPath: string; exec: { args: string; maxTime: number } },
+  /** Called right before the create call (from then on an asset may exist even if this function throws). */
+  onCreating?: () => void,
 ): Promise<{ assetId: string }> {
   const integrity = createHash('sha256').update(args.data).digest('base64');
   const contentType = 'application/octet-stream';
@@ -235,6 +237,7 @@ export async function uploadFileAsset(
     exec: true,
     execConfig: { args: args.exec.args, envs: '', maxTime: args.exec.maxTime },
   };
+  onCreating?.();
   const created = await c.request<Record<string, unknown>>(
     'POST',
     `/projects/${encodeURIComponent(pid)}/assets`,

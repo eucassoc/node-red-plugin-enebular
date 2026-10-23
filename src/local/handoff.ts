@@ -3,6 +3,7 @@ import { fingerprint, seal } from "../crypto/sealed";
 import { getAgent, getAgentLogs, LOG_MAX_PAGES, putAgentEnv } from "../enebular/api";
 import { describeError } from "../enebular/client";
 import type { LocalStore } from "../store/files";
+import type { PendingCleanup } from "./cleanup";
 import type { Vault } from "../store/vault";
 import type { Session } from "./session";
 
@@ -80,7 +81,8 @@ export function parsePluginLines(logs: { message: string; timestamp: number }[])
 }
 
 export type AgentKey = { publicKey: string; fingerprint: string; firstSeen: string };
-export type AgentKeyResult = AgentKey & { keyChanged?: boolean };
+/** keyChanged: the agent now reports another key than the pinned one (newPublicKey / newFingerprint). */
+export type AgentKeyResult = AgentKey & { keyChanged?: boolean; newPublicKey?: string; newFingerprint?: string };
 
 const FILE = "agents.json";
 
@@ -110,6 +112,16 @@ export class AgentKeys {
     return Object.prototype.hasOwnProperty.call(all, agentId) ? all[agentId] : undefined;
   }
 
+  /** Removes the pinned key, so the next refresh pins the key the agent reports now (TOFU again). */
+  forget(agentId: string): boolean {
+    if (!ID.test(agentId)) throw new Error(`invalid agentId: ${JSON.stringify(agentId)}`);
+    const all = this.all();
+    if (!Object.prototype.hasOwnProperty.call(all, agentId)) return false;
+    delete all[agentId];
+    this.store.writeJson(FILE, all);
+    return true;
+  }
+
   /** Learns the agent's key from its logs (TOFU). lookbackMs: KEY_LIST_LOOKBACK_MS for listings, KEY_LOOKBACK_MS before a handoff. */
   async refresh(s: Session, agentId: string, lookbackMs: number = KEY_LIST_LOOKBACK_MS): Promise<AgentKeyResult | undefined> {
     if (!ID.test(agentId)) throw new Error(`invalid agentId: ${JSON.stringify(agentId)}`);
@@ -120,7 +132,7 @@ export class AgentKeys {
     if (logs.truncated) this.warn(`agent ${agentId}: log window truncated at ${LOG_MAX_PAGES} pages; using the newest stream for the key`);
     const seen = parsePluginLines(logs.events).pubkey;
     if (!seen || !validX25519(seen)) return known;
-    if (known) return seen === known.publicKey ? known : { ...known, keyChanged: true };
+    if (known) return seen === known.publicKey ? known : { ...known, keyChanged: true, newPublicKey: seen, newFingerprint: fingerprint(seen) };
     const rec: AgentKey = { publicKey: seen, fingerprint: fingerprint(seen), firstSeen: new Date().toISOString() };
     this.store.writeJson(FILE, { ...this.all(), [agentId]: rec });
     return rec;
@@ -130,6 +142,8 @@ export class AgentKeys {
 export type HandoffResult = "acked" | "timeout" | "no-pubkey" | "key-changed";
 export type HandoffOpts = {
   warn?: Warn;
+  /** Records NRPE_PLUGIN_CRED before it is sent, so a sweep removes it if this process stops mid-handoff. */
+  pending?: PendingCleanup;
   timeoutMs?: number;
   pollMs?: number;
   now?: () => number;
@@ -142,6 +156,7 @@ export class Handoff {
   private readonly pollMs: number;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly pending: PendingCleanup | undefined;
 
   constructor(
     private readonly s: Session,
@@ -150,6 +165,7 @@ export class Handoff {
     opts: HandoffOpts = {},
   ) {
     this.warn = opts.warn ?? (() => {});
+    this.pending = opts.pending;
     this.timeoutMs = opts.timeoutMs ?? 300_000;
     this.pollMs = opts.pollMs ?? 15_000;
     this.now = opts.now ?? Date.now;
@@ -173,12 +189,15 @@ export class Handoff {
     const bundle = seal(key.publicKey, plain, key.fingerprint);
     if (Buffer.byteLength(bundle, "utf8") > MAX_ENV_VALUE_BYTES) throw new Error("credential bundle too large");
 
+    // Recorded before the PUT: if this process stops before removeCred, the next sweep removes the variable.
+    const rec = this.pending?.add({ kind: "env", projectId: pid, agentId, vars: [ENV_CRED] });
     // The PUT may have been applied server-side even if it threw, so on failure still remove, then rethrow (R4).
     try {
       await putAgentEnv(c, pid, agentId, { ...agent.envVariables, [ENV_MARK]: "1", [ENV_CRED]: bundle });
     } catch (putErr) {
       try {
         await this.removeCred(pid, agentId);
+        this.pending?.remove(rec);
       } catch (rmErr) {
         throw new AggregateError([putErr, rmErr], `credential PUT failed and cleanup failed: ${describeError(putErr)}; ${describeError(rmErr)}`);
       }
@@ -188,6 +207,7 @@ export class Handoff {
       return await this.waitForAck(pid, agentId, flowId, sentAt);
     } finally {
       await this.removeCred(pid, agentId); // throws if it cannot be removed: never report success then
+      this.pending?.remove(rec);
     }
   }
 

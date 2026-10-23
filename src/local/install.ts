@@ -9,6 +9,7 @@ import { createFileVersion, deleteAsset, deployFile, getAgent, getAgentDeploys, 
 import { describeError } from "../enebular/client";
 import { isDeployDone, isDeployFailed } from "./deploy";
 import type { SerialQueue } from "../ops/queue";
+import type { PendingCleanup } from "./cleanup";
 import { LOG_SKEW_MS, logsSince, parsePluginLines, type Warn } from "./handoff";
 import type { Session } from "./session";
 
@@ -75,6 +76,8 @@ export type InstallState = "uploading" | "deploying" | "waiting" | "restarting" 
 export type InstallJob = { state: InstallState; detail?: string };
 export type InstallOpts = {
   build?: () => Promise<Buffer>;
+  /** Records the installer asset and NRPE_PLUGIN_RESTART before they are created, for the sweep. */
+  pending?: PendingCleanup;
   warn?: Warn;
   /** After an install-fail line, how long to wait for this job's deploy record before failing (default 5 min). */
   failConfirmMs?: number;
@@ -95,6 +98,7 @@ export class InstallService {
   private readonly pubkeyTimeoutMs: number;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly pending: PendingCleanup | undefined;
 
   constructor(
     private readonly s: Session,
@@ -102,6 +106,7 @@ export class InstallService {
     opts: InstallOpts = {},
   ) {
     this.build = opts.build ?? (() => buildInstaller(resolve(__dirname, "..", "..")));
+    this.pending = opts.pending;
     this.pollMs = opts.pollMs ?? 15_000;
     this.warn = opts.warn ?? (() => {});
     this.failConfirmMs = opts.failConfirmMs ?? 5 * 60_000;
@@ -136,19 +141,31 @@ export class InstallService {
 
     const data = await this.build();
     job.state = "uploading";
-    const { assetId } = await uploadFileAsset(c(), pid, {
-      name: ASSET_NAME,
-      data,
-      destPath: DEST_PATH,
-      exec: { args: "", maxTime: MAX_TIME_S },
-    });
+    // Recorded before the upload; the asset id is added as soon as enebular returns it.
+    const rec = this.pending?.add({ kind: "asset", projectId: pid, name: ASSET_NAME });
+    let creating = false;
+    let assetId: string;
+    try {
+      ({ assetId } = await uploadFileAsset(c(), pid, {
+        name: ASSET_NAME,
+        data,
+        destPath: DEST_PATH,
+        exec: { args: "", maxTime: MAX_TIME_S },
+      }, () => { creating = true; }));
+    } catch (e) {
+      // Before the create call no asset exists; after it (e.g. a timeout) one may exist without a known id: keep the record.
+      if (!creating) this.pending?.remove(rec);
+      throw e;
+    }
+    if (rec) this.pending!.setAssetId(rec, assetId);
     try {
       outcome = await this.install(job, pid, agentId, assetId, startedAt);
     } catch (e) {
       outcome = { ok: false, detail: describeError(e) };
     } finally {
       const deleted = await this.deleteWithRetry(pid, assetId);
-      if (!deleted) outcome = { ok: false, detail: "installer asset could not be deleted" };
+      if (deleted) this.pending?.remove(rec);
+      else outcome = { ok: false, detail: "installer asset could not be deleted" };
     }
     job.detail = outcome.detail;
     job.state = outcome.ok ? "done" : "failed";
@@ -165,7 +182,7 @@ export class InstallService {
 
     job.state = "restarting";
     const restartedAt = this.now();
-    const marker = await this.triggerRestart(pid, agentId, restartedAt);
+    const { marker, rec } = await this.triggerRestart(pid, agentId, restartedAt);
     let seen = false;
     let failure: unknown;
     try {
@@ -183,6 +200,7 @@ export class InstallService {
     if (marker) {
       try {
         await this.clearRestartMarker(pid, agentId);
+        this.pending?.remove(rec);
       } catch (e) {
         return { ok: false, detail: `could not remove ${ENV_RESTART}: ${describeError(e)}` };
       }
@@ -221,16 +239,17 @@ export class InstallService {
     }
   }
 
-  /** Makes the agent restart Node-RED by changing its env set. Returns true if NRPE_PLUGIN_RESTART was added. */
-  private async triggerRestart(pid: string, agentId: string, at: number): Promise<boolean> {
+  /** Makes the agent restart Node-RED by changing its env set. marker: NRPE_PLUGIN_RESTART was added (rec: its cleanup record). */
+  private async triggerRestart(pid: string, agentId: string, at: number): Promise<{ marker: boolean; rec?: string }> {
     const c = this.s.client();
     const env = (await getAgent(c, pid, agentId)).envVariables;
     if (env[ENV_MARK] === undefined) {
       await putAgentEnv(c, pid, agentId, { ...env, [ENV_MARK]: "1" });
-      return false;
+      return { marker: false };
     }
+    const rec = this.pending?.add({ kind: "env", projectId: pid, agentId, vars: [ENV_RESTART] });
     await putAgentEnv(c, pid, agentId, { ...env, [ENV_MARK]: "1", [ENV_RESTART]: String(at) });
-    return true;
+    return { marker: true, rec };
   }
 
   private async clearRestartMarker(pid: string, agentId: string): Promise<void> {

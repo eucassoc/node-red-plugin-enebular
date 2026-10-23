@@ -85,3 +85,26 @@ describe("node icon swatch", () => {
     expect(html).toContain("RED.nodes.node(nodeId)");
   });
 });
+
+describe("fieldLabelFromTemplate edge cases", () => {
+  it("an explicit ns:key that misses falls back (i18next answers with the key without its namespace)", () => {
+    const tpl = `<label for="node-input-a"><span data-i18n="other:label.a"></span></label>`;
+    const tr = (full: string) => full.slice(full.indexOf(":") + 1); // the miss answer: the key with the namespace removed
+    expect(fieldLabel(tpl, "a", tr, "node-red")).toBe("");
+  });
+  it("decodes &amp; last: '&amp;lt;' is the text '&lt;', not '<'", () => {
+    const tpl = `<label for="node-input-a">Fish &amp;lt; Chips &amp; Peas &lt;b&gt;</label>`;
+    expect(fieldLabel(tpl, "a", (k) => k, "node-red")).toBe("Fish &lt; Chips & Peas <b>");
+  });
+  it("[append] / [prepend] add the translation to the existing text; [title] is an attribute and not text", () => {
+    const tr = (k: string) => ({ "node-red:x.suffix": " (secret)", "node-red:x.prefix": "My ", "node-red:x.tip": "TIP" } as Record<string, string>)[k] ?? k;
+    expect(fieldLabel(`<label for="node-input-a"><span data-i18n="[append]x.suffix">Token</span></label>`, "a", tr, "node-red")).toBe("Token (secret)");
+    expect(fieldLabel(`<label for="node-input-a"><span data-i18n="[prepend]x.prefix">Token</span></label>`, "a", tr, "node-red")).toBe("My Token");
+    expect(fieldLabel(`<label for="node-input-a"><span data-i18n="[title]x.tip">Token</span></label>`, "a", tr, "node-red")).toBe("Token");
+    expect(fieldLabel(`<label for="node-input-a" data-i18n="[append]x.suffix">Token</label>`, "a", tr, "node-red")).toBe("Token (secret)");
+  });
+  it("the template cache only keeps non-empty templates", () => {
+    expect(html).toContain("if (src) tplCache[type] = src;");
+    expect(html).toContain("else return key;");
+  });
+});

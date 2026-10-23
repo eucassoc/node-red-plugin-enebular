@@ -238,7 +238,12 @@
         });
         return;
       }
-      if (xhr && xhr.responseJSON && xhr.responseJSON.error === "flow changed") setUnsaved(null);
+      if (xhr && xhr.responseJSON && xhr.responseJSON.error === "flow changed") {
+        // Another flow is open now: a retry could only fail the same way, so there is only "close".
+        setUnsaved(null);
+        var fc = RED.notify(t("save.failed", { error: esc(errMsg(xhr)) }), { type: "error", timeout: -1, buttons: [{ text: t("common.close"), click: function () { fc.close(); } }] });
+        return;
+      }
       var n = RED.notify(t("save.failed", { error: esc(errMsg(xhr)) }), {
         type: "error", timeout: -1,
         buttons: [
@@ -394,8 +399,7 @@
 
     // account + project
     var acct = section(t("account.heading"), foc(btn(t("account.logout"), "enb-guard", function () {
-      setUnsaved(null);
-      withOverlay(t("loading.loggingOut"), function () { return api("POST", "logout", {}); }, refresh);
+      withOverlay(t("loading.loggingOut"), function () { return api("POST", "logout", {}).done(function () { setUnsaved(null); }); }, refresh);
     }), "logout"));
     acct.append(el("div", "", st.email || ""));
     root.append(acct);
@@ -407,8 +411,7 @@
     sel.val(st.projectId || "");
     sel.on("change", function () {
       if (!sel.val()) return;
-      setUnsaved(null);
-      withOverlay(t("loading.switching"), function () { return api("POST", "project", { projectId: sel.val() }); }, refresh);
+      withOverlay(t("loading.switching"), function () { return api("POST", "project", { projectId: sel.val() }).done(function () { setUnsaved(null); }); }, refresh);
     });
     psec.append(sel).append(errRetry("projects", loadProjects));
     root.append(psec);
@@ -469,8 +472,7 @@
     confirmDlg(t("flows.restoreTitle"), msg, t("flows.restoreButton"), function () {
       // On success the page reloads: the overlay stays up until then.
       setOverlay(t("loading.restoring"));
-      setUnsaved(null);
-      api("POST", "restore-backup", {}).done(function () { location.reload(); })
+      api("POST", "restore-backup", {}).done(function () { setUnsaved(null); location.reload(); })
         .fail(function (x) { setOverlay(null); RED.notify(t("flows.restoreFailed", { error: esc(errMsg(x)) }), "error"); });
     });
   }
@@ -478,11 +480,11 @@
   function openFlow(f) {
     function go() {
       setOverlay(t("loading.opening")); // stays up until the reload below
-      setUnsaved(null);
       api("POST", "open", { flowId: f.id, title: titleOf(f) }).done(function (r) {
         try {
           if (r && r.warnings && r.warnings.length) sessionStorage.setItem("enebular.warnings", JSON.stringify(r.warnings));
         } catch (e) { /* storage unavailable */ }
+        setUnsaved(null); // only once the other flow is really open
         location.reload();
       }).fail(function (x) { setOverlay(null); RED.notify(t("flows.openFailed", { error: esc(errMsg(x)) }), "error"); });
     }
@@ -801,32 +803,47 @@
     var re = new RegExp("<label\\b([^>]*\\bfor\\s*=\\s*[\"']node-(?:config-)?input-" + ek + "[\"'][^>]*)>([\\s\\S]*?)</label>", "i");
     var m = re.exec(html);
     if (!m) return "";
-    // data-i18n="[html]ns:key;[title]other": the first entry that is not an attribute target is the text
-    function resolve(spec) {
+    function clean(x) {
+      return x.replace(/<i\b[^>]*>[\s\S]*?<\/i>/gi, " ").replace(/<[^>]+>/g, " ")
+        .replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&") // &amp; last: "&amp;lt;" is the text "&lt;"
+        .replace(/\s+/g, " ").trim();
+    }
+    // A translation, or "" when the key is unresolved. i18next answers a miss with the key itself, and for an explicit
+    // "ns:key" with the key without its namespace.
+    function lookup(k) {
+      var full = k.indexOf(":") === -1 ? ns + ":" + k : k;
+      var bare = full.slice(full.indexOf(":") + 1);
+      var out = tr(full);
+      return (out === full || out === k || out === bare) ? "" : String(out);
+    }
+    // data-i18n="[html]ns:key;[title]other;[append]more": the entries that change the text, applied like jquery-i18next does
+    // ([html] / none replace, [append] / [prepend] add to the existing text; attribute targets such as [title] are not text).
+    function apply(spec, existing) {
+      var text = null;
       var parts = String(spec).split(";");
       for (var i = 0; i < parts.length; i++) {
         var k = parts[i].trim();
         var pm = /^\[([a-z]+)\]/i.exec(k);
-        if (pm) { if (pm[1].toLowerCase() !== "html") continue; k = k.slice(pm[0].length); }
-        if (!k) continue;
-        var full = k.indexOf(":") === -1 ? ns + ":" + k : k;
-        var out = tr(full);
-        return (out === full || out === k) ? "" : String(out);   // an unresolved key is not a label
+        var mode = "replace";
+        if (pm) { mode = pm[1].toLowerCase(); k = k.slice(pm[0].length); }
+        if (!k || (mode !== "html" && mode !== "replace" && mode !== "append" && mode !== "prepend")) continue;
+        var tx = lookup(k);
+        if (!tx) continue;
+        var base = text === null ? existing : text;
+        text = mode === "append" ? base + tx : mode === "prepend" ? tx + base : tx;
       }
-      return "";
+      return text === null ? existing : text;
     }
     var openTag = /\bdata-i18n\s*=\s*"([^"]*)"/i.exec(m[1]);
-    var inner = m[2];
-    if (openTag) inner = resolve(openTag[1]) || inner;
-    inner = inner.replace(/<i\b[^>]*>[\s\S]*?<\/i>/gi, " ");
-    // nested elements with their own data-i18n: replace the element by its translation
-    inner = inner.replace(/<(\w+)\b([^>]*\bdata-i18n\s*=\s*"([^"]*)"[^>]*)>[\s\S]*?<\/\1>/gi, function (_all, _tag, attrs, spec) {
-      if (/display\s*:\s*none/i.test(attrs)) return " "; // e.g. the bearer-token wording that is shown only for another auth type
-      return " " + resolve(spec) + " ";
+    var inner = m[2].replace(/<i\b[^>]*>[\s\S]*?<\/i>/gi, " ");
+    // nested elements with their own data-i18n are replaced by their text; hidden ones (display:none) are not part of the label
+    inner = inner.replace(/<(\w+)\b([^>]*\bdata-i18n\s*=\s*"([^"]*)"[^>]*)>([\s\S]*?)<\/\1>/gi, function (_all, _tag, attrs, spec, content) {
+      if (/display\s*:\s*none/i.test(attrs)) return " ";
+      return " " + apply(spec, clean(content)) + " ";
     });
-    var text = inner.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
-      .replace(/\s+/g, " ").trim().replace(/\s*[:：]$/, "").trim();
-    return text;
+    var text = clean(inner);
+    if (openTag) text = clean(apply(openTag[1], text));
+    return text.replace(/\s*[:：]$/, "").trim();
   }
   // </label>
   var tplCache = {};
@@ -837,7 +854,9 @@
     var ns = def && def.set && def.set.module !== "node-red" ? def.set.id : "node-red";
     if (!tplCache.hasOwnProperty(type)) {
       var tpl = $("script[data-template-name]").filter(function () { return $(this).attr("data-template-name") === type; }).first();
-      tplCache[type] = tpl.length ? tpl.html() : "";
+      var src = tpl.length ? tpl.html() : "";
+      if (src) tplCache[type] = src; // an empty / missing template is not cached: it may be there later
+      else return key;
     }
     var label = "";
     try { label = fieldLabelFromTemplate(tplCache[type], key, function (k) { return RED._(k); }, ns); } catch (e) { label = ""; }

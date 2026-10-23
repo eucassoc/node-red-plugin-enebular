@@ -111,11 +111,12 @@ describe("unsaved-warning keep/drop decision", () => {
     expect(keep(null, "F1")).toBe(false);
     expect(keep({ payload: entry.payload }, "F1")).toBe(false); // an old entry without a flowId
   });
-  it("is cleared before open / restore-backup / project / logout, and the deploy dialog's cancel only records a clean editor", () => {
+  it("is cleared on the success paths of open / restore-backup / project / logout (not before the request), and the deploy dialog's cancel only records a clean editor", () => {
     for (const call of ['api("POST", "open"', 'api("POST", "restore-backup"', 'api("POST", "project"', 'api("POST", "logout"']) {
       const i = html.indexOf(call);
       expect(i).toBeGreaterThan(0);
-      expect(html.slice(Math.max(0, i - 400), i)).toContain("setUnsaved(null)");
+      expect(html.slice(i, i + 700)).toContain("setUnsaved(null)"); // after the request answered
+      expect(html.slice(Math.max(0, i - 300), i)).not.toContain("setUnsaved(null)"); // and not before it is sent
     }
     expect(html).toMatch(/if \(RED\.nodes\.dirty\(\) \|\| !S\.status \|\| !S\.status\.openFlow\) return;/);
     expect(html).toContain("sendSave({ flowId: st.openFlow.id,");
@@ -152,5 +153,15 @@ describe("plugin update button and superseded label", () => {
     expect(html).toContain('superseded: [tk("cred.superseded"), "bad"]');
     expect(ja.cred.superseded).toBe("新しいデプロイに置き換えられました");
     expect(en.cred.superseded).toBe("superseded by a newer deploy");
+  });
+});
+
+describe("flow changed notification", () => {
+  it("offers only close (no retry) and drops the unsaved entry", () => {
+    const i = html.indexOf('xhr.responseJSON.error === "flow changed"');
+    const seg = html.slice(i, i + 600);
+    expect(seg).toContain('buttons: [{ text: t("common.close")');
+    expect(seg).not.toContain("common.retry");
+    expect(seg).toContain("setUnsaved(null)");
   });
 });

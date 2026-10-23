@@ -45,10 +45,12 @@ node-red                                          # 再起動
 ```
 
 ### 使い方
+表示言語は Node-RED の言語設定（ユーザー設定 → 言語）に従います（日本語・英語）。以下のボタン名は英語表示のものです（日本語表示では「ログイン」「開く」「作成」「デプロイ」などになります）。
+
 1. サイドバーの「enebular」タブでメールアドレスとパスワードを入れて「log in」し、プロジェクトを選ぶ。
 2. フロー一覧から「open」。手元のフローは全体が置き換わります（前のフローは `.enebular/backups/` に平文の JSON で保存。`GET /flows` の中身なのでクレデンシャルは含みません）。「restore previous flows」で最新のバックアップに戻せます（全体デプロイ。enebular のフローとの結び付きは外れます）。
 3. 普通に編集して Node-RED の「デプロイ」→ enebular に保存されます。クレデンシャルは enebular に送られません。
-4. バージョンの「create」（タイトルは30文字まで。enebular の制限）。
+4. 「Versions」の見出しをクリックして開き（初期状態は閉じています）、「create」（タイトルは30文字まで。enebular の制限）。
 5. agent 一覧で、プラグインのない agent に「install」。インストーラ（ファイルアセット）を配信し、`install-ok` と公開鍵（`pubkey`）を確かめ、指紋を表示します。ファイルアセットは成功・失敗にかかわらず削除します。
    - **導入の最後に、環境変数を変えて agent の Node-RED を再起動させます。agent がこの変更で再起動するのはフローが動いているときだけです。** フローが動いていない agent では、先に何かフローを配信してから「install」してください。
 6. 必要なら「device values」で、その agent だけのパスワードなどを入れる。
@@ -120,10 +122,12 @@ node-red                                          # restart
 ```
 
 ### Usage
+The sidebar follows the Node-RED editor language (User Settings -> Language): English and Japanese are included. Button names below are the English ones.
+
 1. In the "enebular" sidebar tab, "log in" with your email and password, then pick a project.
 2. "open" a flow. This replaces all local flows; the previous flows are backed up in `.enebular/backups/` as plain JSON (they come from `GET /flows`, so they hold no credentials). "restore previous flows" puts the newest backup back (full deploy) and unbinds the enebular flow.
 3. Edit as usual and use Node-RED's own "Deploy". The flow is saved to enebular; credentials are never sent there.
-4. "create" a version. Titles are limited to 30 characters by enebular.
+4. Click the "Versions" header to expand it (collapsed by default), then "create" a version. Titles are limited to 30 characters by enebular.
 5. In the agent list, click "install" on an agent without the plugin. The installer is deployed as a file asset. The plugin confirms `install-ok` and the agent's `pubkey`, then shows the key fingerprint. The file asset is deleted whether the install succeeds or fails.
    - **The install ends by restarting the agent's Node-RED through an env change, and the agent honours that change only while a flow is running.** On an agent with no running flow, deploy any flow first, then click "install".
 6. Optionally, enter per-device values ("device values") for that agent.

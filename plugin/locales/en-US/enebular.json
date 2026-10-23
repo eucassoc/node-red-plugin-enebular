@@ -1,0 +1,159 @@
+{
+  "tab": { "name": "enebular" },
+  "common": {
+    "cancel": "cancel",
+    "close": "close",
+    "retry": "retry",
+    "refresh": "refresh",
+    "busy": "busy: working...",
+    "copy": "copy",
+    "copied": "Copied",
+    "copyFailed": "Copy failed",
+    "open": "open",
+    "create": "create",
+    "view": "view",
+    "save": "save",
+    "clear": "clear",
+    "set": "set",
+    "unset": "unset",
+    "install": "install",
+    "deploy": "deploy",
+    "loading": "loading...",
+    "plugin": "plugin",
+    "noPlugin": "no plugin"
+  },
+  "err": {
+    "unreachable": "could not reach Node-RED",
+    "statusUnavailable": "enebular status unavailable",
+    "notLoggedIn": "Not logged in to enebular.",
+    "noProject": "No enebular project is selected.",
+    "flowDiffers": "The enebular flow differs from the editor. Deploy to save it first.",
+    "noFlowOpen": "No flow is open.",
+    "noBackup": "There is no backup to restore.",
+    "adminTimeout": "The Node-RED admin API timed out.",
+    "timeout": "enebular __method__ __path__ timed out after __ms__ ms.",
+    "http": "enebular __method__ __path__ failed with __status__.",
+    "loginFailed": "Login to enebular failed (__status__).",
+    "lostJob": "Lost track of the job: __error__",
+    "titleRequired": "Title is required",
+    "selectAgent": "Select at least one agent"
+  },
+  "account": {
+    "heading": "Account",
+    "logout": "log out",
+    "warnPlaintext": "Warning: Node-RED has no credentialSecret (credentialSecret: false). Credentials kept by this plugin are stored in plain text on disk."
+  },
+  "login": {
+    "heading": "Log in to enebular",
+    "email": "email",
+    "password": "password",
+    "submit": "log in",
+    "failed": "Login failed: __error__"
+  },
+  "project": {
+    "heading": "Project",
+    "select": "- select a project -"
+  },
+  "flows": {
+    "heading": "Flows",
+    "noneOpen": "No flow is open. Opening a flow replaces the flows in this editor (a backup is kept).",
+    "backupNote": "The flows this editor had before the last \"open\" are kept as a backup.",
+    "restore": "restore previous flows",
+    "restoreTitle": "Restore previous flows",
+    "restoreConfirm": "Replace all flows in this editor with the flows it had before the last \"open\"? The editor is no longer bound to an enebular flow afterwards.",
+    "restoreConfirmDirty": "Replace all flows in this editor with the flows it had before the last \"open\"? The editor is no longer bound to an enebular flow afterwards, and the undeployed changes here are lost.",
+    "restoreButton": "restore",
+    "restoreFailed": "Could not restore the backup: __error__",
+    "openTitle": "Open flow",
+    "openDirty": "This editor has undeployed changes. Opening \"__title__\" replaces all flows here. Continue?",
+    "openClean": "Open \"__title__\"? This replaces all flows in this editor (the current flows are backed up).",
+    "openAnyway": "open anyway",
+    "openFailed": "Could not open flow: __error__"
+  },
+  "versions": {
+    "heading": "Versions",
+    "expand": "Show versions",
+    "collapse": "Hide versions",
+    "none": "No versions yet.",
+    "createTitle": "Create version",
+    "titlePlaceholder": "title (max 30 characters)",
+    "descPlaceholder": "description (optional)",
+    "createNote": "The current editor contents are sent; they must match what was last saved to enebular (deploy first).",
+    "created": "Version created",
+    "viewTitle": "Version: __title__",
+    "loadFailed": "Could not load version: __error__",
+    "createFirst": "Create a version first"
+  },
+  "agents": {
+    "heading": "Agents",
+    "none": "No agents.",
+    "keyChanged": "key changed",
+    "overrides": "overrides",
+    "pinned": "pinned __pinned__ / now __now__",
+    "forgetKey": "forget key",
+    "deviceValues": "device values",
+    "forgetTitle": "Agent key changed: __name__",
+    "forgetBody": "This agent now reports a different public key than the one pinned here. Credentials are not delivered to it until you accept the new key.",
+    "pinnedLabel": "pinned",
+    "nowLabel": "now",
+    "forgetAdvice": "Accept the new key only if you know why it changed (for example the plugin was reinstalled on the device). Compare the new fingerprint with the one the device prints at boot ([enebular-plugin] pubkey line).",
+    "forgetButton": "forget pinned key",
+    "forgotten": "Pinned key removed; the current key is pinned on the next refresh"
+  },
+  "deploy": {
+    "title": "Deploy to agents",
+    "noAgents": "No agents",
+    "warnNoPlugin": "Some selected agents have no plugin: the flow is deployed there, but its credentials will NOT be delivered.",
+    "deployBadge": "deploy: __state__"
+  },
+  "deployState": {
+    "pending": "pending",
+    "done": "done",
+    "failed": "failed",
+    "timeout": "timeout"
+  },
+  "job": {
+    "deploying": "deploying...",
+    "handoff": "delivering credentials...",
+    "done": "done",
+    "incomplete": "flow deployed, but credentials were not delivered to some agents",
+    "failed": "failed"
+  },
+  "cred": {
+    "acked": "credentials delivered",
+    "pending": "pending",
+    "skipped": "skipped (deploy did not finish)",
+    "timeout": "agent did not confirm in time",
+    "noPubkey": "agent not ready / plugin not installed (credentials not delivered)",
+    "keyChanged": "agent key changed - not delivered"
+  },
+  "install": {
+    "title": "Install plugin: __name__",
+    "confirm": "Installing the plugin on this agent deploys an installer file and restarts Node-RED there. Continue?",
+    "progress": "Install in progress. This can take several minutes.",
+    "state": "state: __state__",
+    "uploading": "uploading",
+    "deploying": "deploying",
+    "waiting": "waiting for the agent",
+    "restarting": "restarting",
+    "done": "done",
+    "failed": "failed"
+  },
+  "values": {
+    "title": "Values for this device: __name__",
+    "noCredNodes": "No nodes in this flow have credential fields.",
+    "noFields": "No credential fields.",
+    "note": "Values are never shown. Leave a field empty to keep it unchanged; \"clear\" removes the device value.",
+    "newValue": "new value",
+    "saved": "Device values saved"
+  },
+  "save": {
+    "saved": "Saved to enebular",
+    "failed": "Failed to save to enebular: __error__",
+    "skipped": "enebular save skipped: could not read the enebular status (__error__)",
+    "unknown": "unknown"
+  },
+  "notice": {
+    "warning": "enebular: __message__"
+  }
+}

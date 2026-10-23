@@ -7,7 +7,7 @@ Environment:
 - Times are in UTC. No credential values appear in this document.
 
 ## State before the run
-- The agent was running `mcp_demo` v5 (asset version `d05208d3-…`, status deployed). Env keys: `MQTT_HOST`, `MQTT_PORT`, `DEMO_HTTP_BASE`.
+- The agent was running `mcp_demo` v5 (asset version `d052…`, status deployed). Env keys: `MQTT_HOST`, `MQTT_PORT`, `DEMO_HTTP_BASE`.
 - `node-red/` used the fork `@uhuru/node-red` ^3.0.2-n.1, owned by root:root (12303 entries). `node-red/.node-red-config` was owned by enebular:enebular (115 entries).
 
 ## Results by step
@@ -54,27 +54,30 @@ Log delay: lines usually appear in `logs/filter` 30–60 s after they are printe
 - No `nrpe-e2e-*` resources are left on enebular.
 - Kept on the device, by design:
   - `node-red/.enebular-backup-*`: 4 directories. The oldest, `…-162530-…`, holds the original `@uhuru/node-red` runtime.
-  - `.node-red-config/.enebular/`: the agent key and an encrypted credential file for the deleted e2e flow (`credentials/ec6b7c42-….json`). The test passwords are not stored there in plain text. Remove it with `sudo rm /home/enebular/enebular-runtime-agent/node-red/.node-red-config/.enebular/credentials/ec6b7c42-6a87-4c06-b1a9-7c4217ecd7c7.json` if wanted.
+  - `.node-red-config/.enebular/`: the agent key and an encrypted credential file for the deleted e2e flow (`credentials/<e2e flow id>.json`). The test passwords are not stored there in plain text. Remove it with `sudo rm /home/enebular/enebular-runtime-agent/node-red/.node-red-config/.enebular/credentials/<e2e flow id>.json` (the only file there whose id is not a current flow) if wanted.
   - The installer file in `ports/awsiot/assets/enebular-plugin/`.
 - The local Node-RED and the test mosquitto are stopped. The demo broker config is unchanged and was not running before or after.
 
 ## How to restore the demo
-- Redeploy the demo flow: deploy `mcp_demo` v5 (asset version `d05208d3-3f98-4abb-94a9-e789c404c4ce`) to the agent from enebular. This already works under the swapped Node-RED 5.0.9.
-- Roll back the Node-RED swap (not done; recorded here):
+- Redeploy the demo flow: deploy `mcp_demo` v5 (asset version `d052…`, the v5 entry in the flow's version list) to the agent from enebular. This already works under the swapped Node-RED 5.0.9.
+- Roll back the Node-RED swap (not done; recorded here) with `installer/rollback.sh` from this repo. It picks **the oldest `node-red/.enebular-backup-*` that contains `node_modules`**. Backups made by failed or retried installer runs have no `node_modules`, and on this VM the oldest usable one holds `@uhuru/node-red`. The script:
+  - checks writability before changing anything;
+  - moves the live runtime aside into `node-red/.enebular-rolledback-*` (nothing is deleted);
+  - handles a missing `package-lock.json` or `settings.js`;
+  - puts `node_modules` back if the restore fails.
+
+  Copy the script to the device, then:
   ```sh
-  cd /home/enebular/enebular-runtime-agent/node-red
-  B=$(ls -d .enebular-backup-* | sort | head -1)      # the original runtime
-  sudo -u enebular bash -c "rm -rf node_modules && mv '$B/node_modules' node_modules && cp -p '$B/package.json' '$B/package-lock.json' . && cp -p '$B/settings.js' .node-red-config/settings.js"
-  sudo -u enebular cp -p .node-red-config/.config.nodes.json.backup .node-red-config/.config.nodes.json   # optional; the old runtime rebuilds it
+  sudo -u enebular bash rollback.sh          # AGENT_ROOT=/path to override /home/enebular/enebular-runtime-agent
   sudo systemctl restart enebular-agent-enebular
   ```
-  Then remove `NRPE_PLUGIN` from the agent env if wanted, and redeploy mcp_demo v5.
+  It prints `[enebular-plugin] rollback-ok <backup>` or `rollback-fail <step>`. Node-RED 5 rewrote `.node-red-config/.config.nodes.json`; the old runtime rebuilds it, and the previous copy is `.config.nodes.json.backup`. Then remove `NRPE_PLUGIN` from the agent env if wanted, and redeploy mcp_demo v5.
 - Revert precondition B (ownership):
   ```sh
   sudo chown -R -h root:root /home/enebular/enebular-runtime-agent/node-red
   sudo chown -R -h enebular:enebular /home/enebular/enebular-runtime-agent/node-red/.node-red-config
   ```
-  Do the rollback first: after the revert, the agent user can no longer write `node-red/`.
+  Do the rollback first: after the revert, the agent user can no longer write `node-red/`, and the rollback script would stop with `rollback-fail node-red not writable by enebular`.
 
 ## Proposals for enebular
 See README, "Proposals for enebular". In short:

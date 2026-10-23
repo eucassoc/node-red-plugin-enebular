@@ -27,7 +27,7 @@ A Node-RED plugin that bridges stock Node-RED with the enebular IoT platform (de
   sudo chown -R -h enebular:enebular /home/enebular/enebular-runtime-agent/node-red
   ```
 
-  元に戻すとき（標準の導入時の持ち主に戻す）:
+  元に戻すとき（標準の導入時の持ち主に戻す。先に下の「元に戻す」を済ませてください）:
 
   ```sh
   sudo chown -R -h root:root /home/enebular/enebular-runtime-agent/node-red
@@ -63,7 +63,7 @@ node-red                                          # 再起動
 - このプラグインは enebular の **内部 API** を使い、すべての要求に `x-source: enebular-webui` を付けて **enebular の Web 画面になりすまして** います。公式に認められた使い方ではありません。デモ用のプロジェクトだけで使ってください。
 - agent の状態（`install-ok`、`pubkey`、`cred-ack`）は agent のログでしか確かめられません。enebular のログは 30〜60 秒遅れて届き、**行が欠けることがあります**（通しの確認で実際に起きました。`docs/e2e-results.md`）。導入の完了はファイル配信の状態でも確かめますが、`pubkey` と `cred-ack` はログだけが頼りです。`cred-ack` が届かなかった場合も、時間切れでクレデンシャルの環境変数は必ず消します（機器側にはすでに保存されていることが多いです）。
 - agent の Node-RED は純正 5.0.9 に入れ替わります。enebular 独自のノード（`@uhuru/enebular-ai-contrib` など）や、最初から入っていた firebase・pubnub・pi-gpio などのノードは引き継ぎません。
-- 元に戻す手順は `docs/e2e-results.md` にあります（`node-red/.enebular-backup-*` の最も古いものが元の実行環境です）。
+- 元に戻すには、機器で `installer/rollback.sh` を agent の実行ユーザーで実行し、agent を再起動します（`sudo -u enebular bash rollback.sh && sudo systemctl restart enebular-agent-enebular`）。スクリプトは **`node_modules` を含むバックアップのうち最も古いもの**（`node-red/.enebular-backup-*`）を選びます。失敗した実行のバックアップには `node_modules` がないためです。今の実行環境は消さずに `node-red/.enebular-rolledback-*` へ移します。詳しくは `docs/e2e-results.md`。
 
 ### enebular への提案
 1. 外部ツール向けの正式な API（API キー、または専用の `x-source`）。
@@ -95,7 +95,7 @@ node-red                                          # 再起動
   sudo chown -R -h enebular:enebular /home/enebular/enebular-runtime-agent/node-red
   ```
 
-  To revert to the standard ownership:
+  To revert to the standard ownership (roll back the runtime first, see below):
 
   ```sh
   sudo chown -R -h root:root /home/enebular/enebular-runtime-agent/node-red
@@ -131,7 +131,7 @@ node-red                                          # restart
 - The plugin uses enebular's **internal API**. Every request carries `x-source: enebular-webui`, which **impersonates the enebular web UI**. This is not an officially supported use. Use it with a demo project only.
 - Agent state (`install-ok`, `pubkey`, `cred-ack`) is visible only through agent logs. enebular delivers them 30–60 s late and **can drop lines**; this happened during the e2e run (see `docs/e2e-results.md`). Install completion is also confirmed from the file-deploy status, but `pubkey` and `cred-ack` depend on logs alone. When a `cred-ack` never arrives, the credential env variable is still removed after the timeout; by then the device usually has stored the credentials already.
 - The agent's Node-RED becomes stock 5.0.9. enebular-specific nodes (such as `@uhuru/enebular-ai-contrib`) and the preinstalled firebase, pubnub and pi-gpio nodes are not carried over.
-- The rollback steps are in `docs/e2e-results.md`. The oldest `node-red/.enebular-backup-*` directory holds the original runtime.
+- To roll back, run `installer/rollback.sh` on the device as the agent run user, then restart the agent: `sudo -u enebular bash rollback.sh && sudo systemctl restart enebular-agent-enebular`. The script picks **the oldest `node-red/.enebular-backup-*` that contains `node_modules`**, because backups from failed runs have none. It moves the live runtime aside into `node-red/.enebular-rolledback-*` instead of deleting it. Details are in `docs/e2e-results.md`.
 
 ### Proposals for enebular
 1. An official API for external tools (API keys or a dedicated `x-source`).

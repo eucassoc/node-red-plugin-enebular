@@ -89,7 +89,7 @@ function checkTitle(title: string): void {
 /** Returns the new version { id, version, sourceCode, ... } (verified; an empty flow is rejected with 400). */
 export async function createVersion(c: EnebularClient, pid: string, fid: string, title: string, description: string) {
   checkTitle(title);
-  return c.request<{ id: string }>('POST', `/projects/${encodeURIComponent(pid)}/flows/${encodeURIComponent(fid)}/versions`, { title, description });
+  return c.request<{ id: string; sourceCode?: { flow?: Node[] } }>('POST', `/projects/${encodeURIComponent(pid)}/flows/${encodeURIComponent(fid)}/versions`, { title, description });
 }
 
 /** File assets version under /assets/:aid/versions (flows use /flows/:fid/versions); returns { id, version, ... } (verified). */

@@ -64,6 +64,9 @@ node-red                                          # 再起動
 ### 途中で止まったときの後始末
 インストーラのファイルアセット、`NRPE_PLUGIN_CRED`、`NRPE_PLUGIN_RESTART` は、作る**前に** `.enebular/pending-cleanup.json`（平文。ID と変数名だけで秘密は含みません）に記録し、片付けが済んだら消します。手元の Node-RED が作業の途中で止まった場合は、起動（またはログイン）後に enebular を使う最初の要求のときに、共有キューを通して片付けます（`NRPE_PLUGIN=1` は残し、環境変数の一式を空にしません）。結果は Node-RED のログ（`[enebular] cleanup: ...`）に出ます。失敗したものは記録を残し、1分後以降の次の要求でやり直します。
 
+### 実行環境上のクレデンシャルについて
+フローのクレデンシャルを一度受け渡したあとは、その実行環境で、そのフローのノードのクレデンシャルは**受け渡しのたびに置き換わるか消えます**。受け取った一式に無いノード（前回の一式にあったノード、またはそのフローファイルにあるノード）の値は消えます。実行環境で直接入れた値や、enebular の `cred` 付きの配信で届いた値も同じです。値を残したいときは、サイドバーの「デバイス固有の値」に入れてください。
+
 ### 環境変数（実行環境）
 - `NRPE_PLUGIN=1` … 目印。常に残します（環境変数の一式を空にしないため）。
 - `NRPE_PLUGIN_CRED` … 暗号化したクレデンシャル。受け取りを確かめたら（または時間切れで）消します。
@@ -143,6 +146,9 @@ The sidebar follows the Node-RED editor language (User Settings -> Language): En
 
 ### Cleanup after an interrupted job
 The installer asset, `NRPE_PLUGIN_CRED` and `NRPE_PLUGIN_RESTART` are recorded in `.enebular/pending-cleanup.json` **before** they are created (plain JSON with ids and variable names only, no secrets), and each record is cleared once its cleanup succeeded. If the local Node-RED stops mid-job, the first request that talks to enebular after the restart (or after a login) sweeps the records through the shared queue: the asset is deleted and the variables are removed, keeping `NRPE_PLUGIN=1` so the env set is never empty. The outcome goes to the Node-RED log (`[enebular] cleanup: ...`); failed items keep their record and are retried on a later request, at most once a minute.
+
+### Credentials on the execution environment
+Once credentials have been handed over for a flow, the credentials of that flow's nodes on that execution environment are **replaced or removed at every handoff**: a node that is not in the received set (a node of the previous set, or any node of the flow file) loses its values. This includes values set directly on the device and values that arrive in an enebular `cred` package. To keep a value, enter it under "device values" in the sidebar.
 
 ### Execution environment env variables
 - `NRPE_PLUGIN=1` marks an execution environment with the plugin. It is always kept, so the env set is never empty.

@@ -178,7 +178,9 @@ describe("DeployService", () => {
     expect(t.plain.readJson("handed-off.json")).toEqual({ F1: { A: true, B: true } });
     (t.svc as any).handoff.pruneAgents("F1", new Set(["B"]));
     expect(t.plain.readJson("handed-off.json")).toEqual({ F1: { B: true } });
-    (t.svc as any).handoff.pruneAgents("F1", new Set([]));
+    (t.svc as any).handoff.pruneAgents("F1", new Set([])); // an empty list (failed/unrecognized response) prunes nothing
+    expect(t.plain.readJson("handed-off.json")).toEqual({ F1: { B: true } });
+    (t.svc as any).handoff.pruneAgents("F1", new Set(["Z"]));
     expect(t.plain.readJson("handed-off.json")).toEqual({});
   });
   it("deploy-current: prepare runs first (state preparing) and its version is deployed", async () => {

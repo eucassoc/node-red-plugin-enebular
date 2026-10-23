@@ -57,7 +57,7 @@ describe("conflict choices in the sidebar", () => {
     expect((html.match(/conflictChoices\(/g) ?? []).length).toBeGreaterThanOrEqual(3); // definition + 2 uses
     expect(html).toContain("{ force: true }");
     expect(html).toContain("body.force = true");
-    expect(html).toMatch(/setUnsaved\(\{ payload: payload \}\)/);
+    expect(html).toMatch(/setUnsaved\(\{ flowId: payload\.flowId, payload: payload \}\)/);
     expect(html).toContain('t("conflict.unsaved")');
     expect(html).toContain('j.error === "conflict"');
   });
@@ -66,7 +66,7 @@ describe("conflict choices in the sidebar", () => {
 describe("review fixes", () => {
   it("the deploy dialog's conflict cancel leaves the same persistent warning as save-on-deploy", () => {
     const dlg = html.slice(html.indexOf("function deployDialog(version)"), html.indexOf("function installDialog"));
-    expect(dlg).toMatch(/cancel: function \(\) \{[\s\S]{0,200}setUnsaved\(\{ payload: \{ flows: fl, packages: collectPackages\(fl\) \} \}\)[\s\S]{0,40}render\(\)/);
+    expect(dlg).toMatch(/cancel: function \(\) \{[\s\S]{0,400}setUnsaved\(\{ flowId: fid, payload: \{ flowId: fid, flows: fl, packages: collectPackages\(fl\) \} \}\);\s*render\(\)/);
   });
   it("the unsaved warning is kept in sessionStorage inside try/catch", () => {
     expect(html).toMatch(/function loadUnsaved\(\) \{\s*try \{[^}]*sessionStorage\.getItem\(UNSAVED_KEY\)/);
@@ -95,3 +95,29 @@ function flat(o: any, p = ""): Record<string, string> {
   for (const [k, v] of Object.entries(o)) typeof v === "object" ? Object.assign(out, flat(v, p + k + ".")) : (out[p + k] = String(v));
   return out;
 }
+
+describe("unsaved-warning keep/drop decision", () => {
+  function load(): (e: any, open: string | null) => boolean {
+    const m = html.match(/\/\/ <unsaved>([\s\S]*?)\/\/ <\/unsaved>/);
+    expect(m).not.toBeNull();
+    return new Function(`${m![1]}; return keepUnsaved;`)();
+  }
+  const entry = { flowId: "F1", payload: { flowId: "F1", flows: [], packages: {} } };
+  it("keeps the entry only for the same open flow", () => {
+    const keep = load();
+    expect(keep(entry, "F1")).toBe(true);
+    expect(keep(entry, "F2")).toBe(false); // another flow was opened
+    expect(keep(entry, null)).toBe(false); // nothing open (restore, logout, project switch)
+    expect(keep(null, "F1")).toBe(false);
+    expect(keep({ payload: entry.payload }, "F1")).toBe(false); // an old entry without a flowId
+  });
+  it("is cleared before open / restore-backup / project / logout, and the deploy dialog's cancel only records a clean editor", () => {
+    for (const call of ['api("POST", "open"', 'api("POST", "restore-backup"', 'api("POST", "project"', 'api("POST", "logout"']) {
+      const i = html.indexOf(call);
+      expect(i).toBeGreaterThan(0);
+      expect(html.slice(Math.max(0, i - 400), i)).toContain("setUnsaved(null)");
+    }
+    expect(html).toMatch(/if \(RED\.nodes\.dirty\(\) \|\| !S\.status \|\| !S\.status\.openFlow\) return;/);
+    expect(html).toContain("sendSave({ flowId: st.openFlow.id,");
+  });
+});

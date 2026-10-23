@@ -104,7 +104,7 @@ import { versionTitle, VERSION_DESCRIPTION } from "../../src/local/flows";
 
 describe("FlowService.ensureCurrentVersion (deploy-current)", () => {
   type V = { id: string; createdAt: string; sourceCode: { flow: any[]; packages?: Record<string, string> } };
-  function world(o: { remote: any[]; versions: V[]; failPut?: boolean; raceFlow?: any[]; remotePackages?: Record<string, string> }) {
+  function world(o: { remote: any[]; versions: V[]; failPut?: boolean; raceFlow?: any[]; responseFlow?: any[]; remotePackages?: Record<string, string> }) {
     const state = { remote: o.remote, versions: o.versions, packages: o.remotePackages ?? {} };
     const f = fakeFetch((c: Call) => {
       if (c.url.endsWith("/auth/login")) return { status: 200, body: { token: "T" } };
@@ -116,7 +116,7 @@ describe("FlowService.ensureCurrentVersion (deploy-current)", () => {
       if (c.method === "GET" && /\/flows\/F1\/versions/.test(c.url)) return { status: 200, body: { items: state.versions, pageCount: 1 } };
       if (c.method === "POST" && c.url.endsWith("/flows/F1/versions")) {
         state.versions = [...state.versions, { id: "VNEW", createdAt: new Date().toISOString(), sourceCode: { flow: o.raceFlow ?? state.remote } }];
-        return { status: 200, body: { id: "VNEW" } };
+        return { status: 200, body: { id: "VNEW", ...(o.responseFlow ? { sourceCode: { flow: o.responseFlow } } : {}) } };
       }
       return { status: 404, body: {} };
     });
@@ -179,6 +179,16 @@ describe("FlowService.ensureCurrentVersion (deploy-current)", () => {
     const w = world({ remote: local, versions: [], raceFlow: [{ id: "a", type: "t", z: 99 }] });
     await ready(w);
     await expect(w.svc.ensureCurrentVersion("F1", local, {}, creds, NOW)).rejects.toBeInstanceOf(ConflictError);
+  });
+  it("the created version is verified from the create response's sourceCode when present (no list lookup)", async () => {
+    const ok = world({ remote: local, versions: [], responseFlow: local });
+    await ready(ok);
+    expect(await ok.svc.ensureCurrentVersion("F1", local, {}, creds, NOW)).toEqual({ versionId: "VNEW", created: true });
+    // list is read once (before), not again for verification
+    expect(ok.f.calls.filter((c) => c.method === "GET" && /\/versions/.test(c.url))).toHaveLength(1);
+    const bad = world({ remote: local, versions: [], responseFlow: [{ id: "a", type: "t", z: 7 }] });
+    await ready(bad);
+    await expect(bad.svc.ensureCurrentVersion("F1", local, {}, creds, NOW)).rejects.toBeInstanceOf(ConflictError);
   });
   it("a packages difference triggers a re-save and prevents reusing a version with other packages; omitted packages never do", async () => {
     const pk = { "node-red-contrib-x": "1.0.0" };

@@ -197,6 +197,8 @@ export class Handoff {
   }
   /** Drops handed-off records of agents that no longer exist, for one flow (pass the complete agent list of its project). */
   pruneAgents(flowId: string, agentIds: Set<string>): void {
+    // An empty list is more likely a failed/unrecognized response than "all agents deleted": do not prune then.
+    if (agentIds.size === 0) return;
     const m = this.handedOff();
     if (!Object.prototype.hasOwnProperty.call(m, flowId)) return;
     const kept = Object.fromEntries(Object.entries(m[flowId]).filter(([a]) => agentIds.has(a))) as Record<string, true>;

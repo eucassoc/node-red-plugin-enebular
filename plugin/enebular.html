@@ -65,6 +65,7 @@
     [/^not logged in/, function () { return t("err.notLoggedIn"); }],
     [/^no (enebular )?project selected$/, function () { return t("err.noProject"); }],
     [/^enebular flow differs/, function () { return t("err.flowDiffers"); }],
+    [/^flow changed$/, function () { return t("err.flowChanged"); }],
     [/^conflict$/, function () { return t("err.conflict"); }],
     [/^no flow is open$/, function () { return t("err.noFlowOpen"); }],
     [/^no backup to restore$/, function () { return t("err.noBackup"); }],
@@ -151,17 +152,24 @@
   }
 
   // ---------- state ----------
-  var S = { unsaved: loadUnsaved(), loading: {}, req: {}, waiters: {}, draft: { email: "", password: "" }, listsKey: null, status: null, projects: [], flows: [], versions: [], versionsLoaded: false, agents: [], error: {} };
+  var S = { unsaved: null, loading: {}, req: {}, waiters: {}, draft: { email: "", password: "" }, listsKey: null, status: null, projects: [], flows: [], versions: [], versionsLoaded: false, agents: [], error: {} };
   // The Versions section is collapsed by default; the choice is remembered for this browser session only.
   // The "not saved to enebular" warning survives a reload (this browser session only).
   var UNSAVED_KEY = "enebular.unsaved";
   function loadUnsaved() {
     try { var v = sessionStorage.getItem(UNSAVED_KEY); return v ? JSON.parse(v) : null; } catch (e) { return null; }
   }
+  // <unsaved>
+  /** An unsaved-to-enebular entry {flowId, payload} is kept only while that same flow is the open one. */
+  function keepUnsaved(entry, openFlowId) {
+    return !!(entry && entry.flowId && entry.payload && openFlowId && entry.flowId === openFlowId);
+  }
+  // </unsaved>
   function setUnsaved(v) {
     S.unsaved = v;
     try { if (v) sessionStorage.setItem(UNSAVED_KEY, JSON.stringify(v)); else sessionStorage.removeItem(UNSAVED_KEY); } catch (e) { /* storage unavailable or full: kept in memory only */ }
   }
+  S.unsaved = loadUnsaved(); // dropped by render() unless it belongs to the open flow
   var VERSIONS_OPEN_KEY = "enebular.versionsOpen";
   function versionsOpen() {
     try { return sessionStorage.getItem(VERSIONS_OPEN_KEY) === "1"; } catch (e) { return false; }
@@ -222,11 +230,12 @@
           buttons: conflictChoices({
             done: function () { cn.close(); },
             overwrite: function () { sendSave(Object.assign({}, payload, { force: true })); },
-            cancel: function () { setUnsaved({ payload: payload }); render(); }
+            cancel: function () { setUnsaved({ flowId: payload.flowId, payload: payload }); render(); }
           })
         });
         return;
       }
+      if (xhr && xhr.responseJSON && xhr.responseJSON.error === "flow changed") setUnsaved(null);
       var n = RED.notify(t("save.failed", { error: esc(errMsg(xhr)) }), {
         type: "error", timeout: -1,
         buttons: [
@@ -240,7 +249,7 @@
     var st = S.status;
     if (!st || !st.openFlow) return;
     var flows = RED.nodes.createCompleteNodeSet({ credentials: false });
-    sendSave({ flows: flows, packages: collectPackages(flows) });
+    sendSave({ flowId: st.openFlow.id, flows: flows, packages: collectPackages(flows) });
   }
   function onDeploy() {
     // Capture the deployed set now; the status may be missing or stale (e.g. before the first refresh).
@@ -341,6 +350,11 @@
     if (!root) return;
     var top = root.scrollTop();
     var ae = document.activeElement;
+    // The unsaved warning belongs to one flow: any other (or no) open flow drops it.
+    if (S.unsaved && S.status) {
+      var ofl = S.status.openFlow ? S.status.openFlow.id : null;
+      if (!keepUnsaved(S.unsaved, ofl)) setUnsaved(null);
+    }
     var fkey = ae && root[0].contains(ae) ? ae.getAttribute("data-focus") : null;
     var frag = $("<div>"); // built off-screen and swapped in one go: the panel is never visibly empty
     var prev = root;
@@ -377,6 +391,7 @@
 
     // account + project
     var acct = section(t("account.heading"), foc(btn(t("account.logout"), "enb-guard", function () {
+      setUnsaved(null);
       withOverlay(t("loading.loggingOut"), function () { return api("POST", "logout", {}); }, refresh);
     }), "logout"));
     acct.append(el("div", "", st.email || ""));
@@ -389,6 +404,7 @@
     sel.val(st.projectId || "");
     sel.on("change", function () {
       if (!sel.val()) return;
+      setUnsaved(null);
       withOverlay(t("loading.switching"), function () { return api("POST", "project", { projectId: sel.val() }); }, refresh);
     });
     psec.append(sel).append(errRetry("projects", loadProjects));
@@ -450,6 +466,7 @@
     confirmDlg(t("flows.restoreTitle"), msg, t("flows.restoreButton"), function () {
       // On success the page reloads: the overlay stays up until then.
       setOverlay(t("loading.restoring"));
+      setUnsaved(null);
       api("POST", "restore-backup", {}).done(function () { location.reload(); })
         .fail(function (x) { setOverlay(null); RED.notify(t("flows.restoreFailed", { error: esc(errMsg(x)) }), "error"); });
     });
@@ -458,6 +475,7 @@
   function openFlow(f) {
     function go() {
       setOverlay(t("loading.opening")); // stays up until the reload below
+      setUnsaved(null);
       api("POST", "open", { flowId: f.id, title: titleOf(f) }).done(function (r) {
         try {
           if (r && r.warnings && r.warnings.length) sessionStorage.setItem("enebular.warnings", JSON.stringify(r.warnings));
@@ -707,8 +725,11 @@
                 done: function () { bar.remove(); },
                 overwrite: function () { start(ids, true); },
                 cancel: function () {
+                  // Only a clean editor can be saved later as it is now.
+                  if (RED.nodes.dirty() || !S.status || !S.status.openFlow) return;
                   var fl = RED.nodes.createCompleteNodeSet({ credentials: false });
-                  setUnsaved({ payload: { flows: fl, packages: collectPackages(fl) } });
+                  var fid = S.status.openFlow.id;
+                  setUnsaved({ flowId: fid, payload: { flowId: fid, flows: fl, packages: collectPackages(fl) } });
                   render();
                 }
               }).forEach(function (ch) { bar.append(btn(ch.text, ch["class"] || "", function () { ch.click(); })); });

@@ -40,7 +40,8 @@
     "titleRequired": "Title is required",
     "selectAgent": "Select at least one execution environment",
     "saveFailed": "Could not save the flow to enebular: __reason__",
-    "conflict": "The flow on enebular was changed by someone else since you opened or last saved it."
+    "conflict": "The flow on enebular was changed by someone else since you opened or last saved it.",
+    "flowChanged": "Another flow is open now; nothing was saved."
   },
   "loading": {
     "status": "Loading...",

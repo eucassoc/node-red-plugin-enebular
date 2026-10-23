@@ -100,6 +100,16 @@ describe("bootAgent", () => {
     expect(readCred()).toEqual({ n1: { user: "a" } });
   });
 
+  it("two flows sharing a node id: another flow's vault entry does not bring back what this bundle removed or replaced", () => {
+    writeFlows(["n1"]);
+    boot();
+    new Vault(new LocalStore(dir, SECRET)).setShared("F2", { n1: { user: "old2", extra: "x" } });
+    boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { flowId: "F1", sentAt: 1, creds: {} }) });
+    expect(readCred()).toEqual({}); // F2's n1 is not re-added by the empty F1 bundle
+    boot({ NRPE_PLUGIN_CRED: bundle(pubOf(), { flowId: "F1", sentAt: 2, creds: { n1: { user: "new" } } }) });
+    expect(readCred()).toEqual({ n1: { user: "new" } }); // and F2's fields are not merged into F1's node
+  });
+
   it("a failed rewrite of flows_cred.json prints an error and does NOT ack (and does not record the replay state)", () => {
     writeFlows(["n1"]);
     writeFileSync(join(dir, "flows_cred.json"), JSON.stringify({ $: encryptNr(SECRET, { n1: { user: "old" } }) }));

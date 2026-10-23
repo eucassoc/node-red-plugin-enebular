@@ -268,6 +268,16 @@ describe("local role", () => {
     expect(existsSync(join(h.userDir, ".enebular", "baselines.json"))).toBe(true);
   }, 90_000);
 
+  it("save with a flowId that is not the open flow is refused with 409 'flow changed' and writes nothing", async () => {
+    const h = await boot();
+    await loggedInAndOpened(h);
+    const r = await h.call("POST", "/enebular/save", { flowId: "OTHER", flows: FLOW, packages: {} });
+    expect(r.status).toBe(409);
+    expect(r.json).toEqual({ error: "flow changed" });
+    expect(h.fake.puts.filter((p) => p.flow)).toEqual([]);
+    expect((await h.call("POST", "/enebular/save", { flowId: "F1", flows: FLOW, packages: {} })).status).toBe(200);
+  }, 90_000);
+
   it("save strips credentials", async () => {
     const h = await boot();
     await loggedInAndOpened(h);

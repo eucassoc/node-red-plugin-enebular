@@ -20,6 +20,8 @@ type Response = { headersSent: boolean; status(n: number): Response; json(v: unk
 
 class BadRequest extends Error {}
 class UnsupportedMediaType extends Error {}
+/** The flow the client meant is not the open one any more. */
+class FlowChanged extends Error {}
 class AdminTimeout extends Error {
   constructor() {
     super("local admin API timeout");
@@ -203,6 +205,7 @@ export function registerRoutes(RED: RED): void {
         const msg = e instanceof Error ? e.message : String(e);
         if (e instanceof BadRequest) res.status(400).json({ error: msg });
         else if (e instanceof UnsupportedMediaType) res.status(415).json({ error: msg });
+        else if (e instanceof FlowChanged) res.status(409).json({ error: "flow changed" });
         else if (e instanceof ConflictError) res.status(409).json({ error: "conflict" });
         else if (e instanceof EnebularHttpError) {
           const m = `enebular ${e.method} ${e.path} failed with ${e.status}`;
@@ -332,6 +335,8 @@ export function registerRoutes(RED: RED): void {
     if (!Array.isArray(b.flows) || !b.flows.every((n) => isObj(n) && typeof n.id === "string" && typeof n.type === "string")) throw new BadRequest("flows must be an array of nodes");
     const pk = b.packages ?? {};
     if (!isObj(pk)) throw new BadRequest("packages must be an object");
+    // The sidebar names the flow it means; a retry for a flow that is no longer the open one must not write into the open one.
+    if (b.flowId !== undefined && (typeof b.flowId !== "string" || b.flowId !== openFlowId(x))) throw new FlowChanged("flow changed");
     return x.flows
       .save(openFlowId(x), b.flows as api.Node[], pk as Record<string, string>, (id) => RED.nodes.getCredentials(id), b.force === true)
       .then(() => ({ ok: true }));

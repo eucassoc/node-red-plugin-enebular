@@ -101,6 +101,12 @@ export function bootAgent(o: BootOpts): void {
     let flows: unknown;
     try { flows = JSON.parse(readFileSync(flowPath, "utf8")); } catch { return out("error flow file is not valid JSON"); }
     const ids = new Set<string>(Array.isArray(flows) ? flows.filter((n) => isObj(n) && typeof n.id === "string").map((n) => n.id) : []);
+    // A received bundle is authoritative for its flow: nodes that were in the previous set for that flow, or that are in
+    // the flow file, but are missing from the new set lose their credentials on the device (an empty bundle clears them all).
+    const removals = new Set<string>();
+    if (received) {
+      for (const n of [...received.prev, ...ids]) if (!received.keep.has(n)) removals.add(n);
+    }
     const fromVault: Creds = {};
     for (const f of store.list("credentials")) {
       if (!f.endsWith(".json")) continue;
@@ -125,14 +131,10 @@ export function bootAgent(o: BootOpts): void {
       }
       for (const [n, v] of Object.entries(c)) {
         if (UNSAFE.has(n) || !ids.has(n) || !isObj(v)) continue;
+        // Another flow's vault entry must not bring back a node this bundle's flow just removed or replaced.
+        if (received && flowId !== received.flowId && (removals.has(n) || received.keep.has(n))) continue;
         fromVault[n] = { ...(fromVault[n] ?? {}), ...v };
       }
-    }
-    // A received bundle is authoritative for its flow: nodes that were in the previous set for that flow, or that are in
-    // the flow file, but are missing from the new set lose their credentials on the device (an empty bundle clears them all).
-    const removals = new Set<string>();
-    if (received) {
-      for (const n of [...received.prev, ...ids]) if (!received.keep.has(n)) removals.add(n);
     }
     if (Object.keys(fromVault).length === 0 && removals.size === 0) return finish();
 

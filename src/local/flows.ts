@@ -147,8 +147,10 @@ export class FlowService {
     }
     const r = await api.createVersion(c, pid, fid, versionTitle(now), VERSION_DESCRIPTION);
     // Someone may have saved between our check and the version snapshot: the new version must be what we meant to deploy.
-    const made = await api.getVersion(c, pid, fid, r.id);
-    if (!sameFlow(made.flow, local)) throw new ConflictError();
+    // (the response's own sourceCode when it has one, else the version looked up in the list; there is no verified call
+    // to update a version's description, so a mismatching version is simply left unused)
+    const madeFlow = Array.isArray(r.sourceCode?.flow) ? (r.sourceCode!.flow as Node[]) : (await api.getVersion(c, pid, fid, r.id)).flow;
+    if (!sameFlow(madeFlow, local)) throw new ConflictError();
     return { versionId: r.id, created: true };
   }
 

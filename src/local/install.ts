@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { createFileVersion, deleteAsset, deployFile, getAgent, getAgentDeploys, getAgentLogs, LOG_MAX_PAGES, putAgentEnv, uploadFileAsset } from "../enebular/api";
+import { describeError } from "../enebular/client";
 import { isDeployDone, isDeployFailed } from "./deploy";
 import type { SerialQueue } from "../ops/queue";
 import { LOG_SKEW_MS, logsSince, parsePluginLines, type Warn } from "./handoff";
@@ -93,7 +94,7 @@ export class InstallService {
     this.jobs.set(id, job);
     this.q.run(() => this.run(job, agentId)).catch((e) => {
       job.state = "failed";
-      job.detail = e instanceof Error ? e.message : String(e);
+      job.detail = describeError(e);
     });
     return id;
   }
@@ -116,7 +117,7 @@ export class InstallService {
     try {
       outcome = await this.install(job, pid, agentId, assetId, startedAt);
     } catch (e) {
-      outcome = { ok: false, detail: e instanceof Error ? e.message : String(e) };
+      outcome = { ok: false, detail: describeError(e) };
     } finally {
       const deleted = await this.deleteWithRetry(pid, assetId);
       if (!deleted) outcome = { ok: false, detail: "installer asset could not be deleted" };
@@ -155,7 +156,7 @@ export class InstallService {
       try {
         await this.clearRestartMarker(pid, agentId);
       } catch (e) {
-        return { ok: false, detail: `could not remove ${ENV_RESTART}: ${e instanceof Error ? e.message : String(e)}` };
+        return { ok: false, detail: `could not remove ${ENV_RESTART}: ${describeError(e)}` };
       }
     }
     if (failure) throw failure;

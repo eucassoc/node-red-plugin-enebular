@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { deployFlow, getAgentDeploys } from "../enebular/api";
+import { describeError } from "../enebular/client";
 import type { SerialQueue } from "../ops/queue";
 import type { Handoff } from "./handoff";
 import type { Session } from "./session";
@@ -115,7 +116,7 @@ export class DeployService {
           st.cred = await this.handoff.send(fid, a);
           if (st.cred !== "acked") incomplete = true;
         } catch (e) {
-          st.cred = `error: ${e instanceof Error ? e.message : String(e)}`;
+          st.cred = `error: ${describeError(e)}`;
           bad = true;
         }
       }

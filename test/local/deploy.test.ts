@@ -10,6 +10,7 @@ import { SerialQueue } from "../../src/ops/queue";
 import { generateKeyPair, fingerprint, open } from "../../src/crypto/sealed";
 import { AgentKeys, Handoff } from "../../src/local/handoff";
 import { DeployService, isDeployDone, isDeployFailed } from "../../src/local/deploy";
+import { EnebularHttpError } from "../../src/enebular/client";
 
 const P = "[enebular-plugin] ";
 let dir: string;
@@ -157,6 +158,15 @@ describe("DeployService", () => {
     const job = await settle(t.svc, t.svc.start("F1", "V1", ["A", "B"]));
     expect(job.state).toBe("incomplete");
     expect(job.perAgent.B.cred).toBe("timeout");
+  });
+  it("a handoff error from enebular shows only method, path and status in the job", async () => {
+    const t = setup(() => deps(dep("deployed")));
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    (t.svc as any).handoff.send = async () => { throw new EnebularHttpError(500, { message: "echo of the sealed bundle" }, "PUT", "/projects/P1/execution-environment/agent/A/env-variables"); };
+    const job = await settle(t.svc, t.svc.start("F1", "V1", ["A"]));
+    expect(job.perAgent.A.cred).toBe("error: enebular PUT /projects/P1/execution-environment/agent/A/env-variables failed with 500");
+    expect(JSON.stringify(job)).not.toContain("echo");
   });
   it("rejects invalid agent ids before any request", () => {
     const t = setup(() => deps());

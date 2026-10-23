@@ -216,7 +216,15 @@ export async function uploadFileAsset(
     objKey: null,
     projectId: pid,
   });
-  const put = await c.fetchImpl(info.url, { method: 'PUT', headers: { 'content-type': contentType }, body: new Uint8Array(args.data) });
+  let storage: URL;
+  try {
+    storage = new URL(String(info?.url));
+  } catch {
+    throw new Error('upload-info returned no valid upload URL');
+  }
+  // The presigned URL comes from the API response: never send the installer anywhere but https.
+  if (storage.protocol !== 'https:') throw new Error(`refusing a non-https upload URL (${storage.protocol})`);
+  const put = await c.timedFetch(storage.href, { method: 'PUT', headers: { 'content-type': contentType }, body: new Uint8Array(args.data) }, 'PUT', '(storage upload)', c.uploadTimeoutMs);
   if (!put.ok) throw new Error(`file upload to storage failed with ${put.status}`);
   const fileTypeConfig = {
     src: 'internal',

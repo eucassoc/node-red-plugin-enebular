@@ -285,4 +285,33 @@ describe('api routes', () => {
       api.uploadFileAsset(client, 'p1', { name: 'a', data: Buffer.from('x'), destPath: 'd', exec: { args: '', maxTime: 1 } }),
     ).rejects.toThrow(/500/);
   });
+
+  it('uploadFileAsset refuses a non-https presigned URL before any PUT', async () => {
+    const f = fakeFetch((c) => {
+      if (c.url.endsWith('/auth/login')) return { status: 200, body: { token: 't' } };
+      if (c.url.endsWith('/assets/upload-info')) return { status: 200, body: { key: 'k', url: 'http://s3.test/put' } };
+      return { status: 200, body: {} };
+    });
+    const client = new EnebularClient(cfg, f.fetchImpl);
+    await expect(
+      api.uploadFileAsset(client, 'p1', { name: 'a', data: Buffer.from('x'), destPath: 'd', exec: { args: '', maxTime: 1 } }),
+    ).rejects.toThrow(/non-https upload URL/);
+    expect(f.calls.some((c) => c.method === 'PUT')).toBe(false);
+    expect(f.calls.some((c) => c.url.includes('s3.test'))).toBe(false);
+  });
+
+  it('uploadFileAsset gives the storage PUT its own (longer) timeout', async () => {
+    const seen: (AbortSignal | undefined)[] = [];
+    const fetchImpl = (async (u: string, init: RequestInit = {}) => {
+      seen.push(init.signal ?? undefined);
+      const url = String(u);
+      const body = url.endsWith('/auth/login') ? { token: 't' } : url.endsWith('/upload-info') ? { key: 'k', url: 'https://s3.test/put' } : { id: 'AS1' };
+      return new Response(JSON.stringify(body), { status: 200 });
+    }) as typeof fetch;
+    const client = new EnebularClient({ ...cfg, uploadTimeoutMs: 20, timeoutMs: 10_000 }, fetchImpl);
+    await api.uploadFileAsset(client, 'p1', { name: 'a', data: Buffer.from('x'), destPath: 'd', exec: { args: '', maxTime: 1 } });
+    expect(seen.every((s) => s instanceof AbortSignal)).toBe(true);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(seen.map((s) => s!.aborted)).toEqual([false, false, true, false]); // only the storage PUT (20 ms) has expired
+  });
 });

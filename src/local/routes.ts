@@ -1,7 +1,7 @@
 import http from "node:http";
 import https from "node:https";
 import * as api from "../enebular/api";
-import { EnebularAuthError, EnebularHttpError } from "../enebular/client";
+import { EnebularAuthError, EnebularHttpError, EnebularTimeoutError } from "../enebular/client";
 import { SerialQueue } from "../ops/queue";
 import { LocalStore } from "../store/files";
 import { Vault, type Creds } from "../store/vault";
@@ -144,7 +144,7 @@ export function registerRoutes(RED: RED): void {
           RED.log.warn(`[enebular] ${m}`);
           res.status(502).json({ error: m, status: e.status });
         } else if (e instanceof AdminTimeout) res.status(502).json({ error: msg });
-        else if (e instanceof EnebularAuthError) res.status(502).json({ error: msg });
+        else if (e instanceof EnebularAuthError || e instanceof EnebularTimeoutError) res.status(502).json({ error: msg });
         else if (/^(invalid |not logged in|no enebular project|enebular flow differs)/.test(msg)) res.status(400).json({ error: msg });
         else {
           RED.log.warn(`[enebular] ${req.method} ${req.path} failed: ${msg}`);

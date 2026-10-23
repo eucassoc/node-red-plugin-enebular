@@ -21,6 +21,7 @@ type Opts = {
   failDelete?: boolean;
   deployStatus?: string; // status of the file deploy record (log line may be missing: enebular drops lines)
   deploySeq?: (string | undefined)[]; // status per deploys poll (last one repeats); overrides deployStatus
+  failFileDeploy?: boolean;
 };
 
 function setup(o: Opts) {
@@ -37,7 +38,7 @@ function setup(o: Opts) {
     if (u.endsWith("/assets/upload-info")) return { status: 200, body: { url: "https://storage.test/u", key: "K" } };
     if (c.method === "POST" && new URL(u).pathname.endsWith("/projects/P1/assets")) return { status: 200, body: { id: "AS1" } };
     if (c.method === "POST" && u.endsWith("/assets/AS1/versions")) return { status: 200, body: { id: "V1" } };
-    if (c.method === "POST" && u.endsWith("/deploys/file")) { deployed = true; return { status: 200, body: {} }; }
+    if (c.method === "POST" && u.endsWith("/deploys/file")) { if (o.failFileDeploy) return { status: 500, body: { message: "server echo SECRET" } }; deployed = true; return { status: 200, body: {} }; }
     if (c.method === "DELETE" && u.endsWith("/assets/AS1")) return o.failDelete ? { status: 500, body: {} } : { status: 200, body: {} };
     if (c.method === "GET" && u.endsWith("/agent/A/deploys")) {
       const st = o.deploySeq ? o.deploySeq[Math.min(deployPolls++, o.deploySeq.length - 1)] : o.deployStatus;
@@ -212,6 +213,16 @@ describe("InstallService", () => {
     const waited = t.clock.t - 1_000_000;
     expect(waited).toBeGreaterThanOrEqual(5 * 60_000);
     expect(waited).toBeLessThan(35 * 60_000);
+  });
+
+  it("job detail for an enebular HTTP error is sanitized (method, path, status only)", async () => {
+    const t = setup({ failFileDeploy: true });
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const job = await settle(t.svc, t.svc.start("A"));
+    expect(job.state).toBe("failed");
+    expect(job.detail).toBe("enebular POST /projects/P1/execution-environment/agent/deploys/file failed with 500");
+    expect(deletes(t.f)).toHaveLength(1);
   });
 
   it("rejects an invalid agentId", () => {

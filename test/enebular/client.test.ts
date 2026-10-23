@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EnebularClient, EnebularAuthError, EnebularHttpError } from '../../src/enebular/client';
+import { EnebularClient, EnebularAuthError, EnebularHttpError, EnebularTimeoutError, describeError, REQUEST_TIMEOUT_MS } from '../../src/enebular/client';
 import { fakeFetch } from '../helpers/fakeFetch';
 
 const cfg = { baseUrl: 'https://enebular.test/api/v1', email: 'demo@example.com', password: 'pw' };
@@ -93,5 +93,43 @@ describe('EnebularClient.authenticate', () => {
     expect(ok.calls[1].headers.authorization).toBe('Bearer T');
     const bad = fakeFetch(() => ({ status: 401, body: {} }));
     await expect(new EnebularClient({ baseUrl: 'https://x/api/v1', email: 'a', password: 'b' }, bad.fetchImpl).authenticate()).rejects.toThrow(EnebularAuthError);
+  });
+});
+
+describe('EnebularClient timeouts', () => {
+  /** A fetch that never answers unless its signal aborts. */
+  const hanging = (calls: string[]) =>
+    ((u: string, init: RequestInit = {}) => {
+      calls.push(String(u));
+      if (String(u).endsWith('/auth/login')) return Promise.resolve(new Response(JSON.stringify({ token: 't' }), { status: 200 }));
+      return new Promise<Response>((_res, rej) => {
+        init.signal?.addEventListener('abort', () => rej(init.signal!.reason));
+      });
+    }) as typeof fetch;
+
+  it('aborts a hanging request with EnebularTimeoutError', async () => {
+    const calls: string[] = [];
+    const c = new EnebularClient({ ...cfg, timeoutMs: 50 }, hanging(calls));
+    const t0 = Date.now();
+    const err = await c.request('GET', '/projects').catch((e) => e);
+    expect(err).toBeInstanceOf(EnebularTimeoutError);
+    expect(err.message).toBe('enebular GET /projects timed out after 50 ms');
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(calls).toHaveLength(2); // login + the one request, no retry
+  });
+
+  it('defaults to 30 s per request', () => {
+    expect(REQUEST_TIMEOUT_MS).toBe(30_000);
+    expect(new EnebularClient(cfg).timeoutMs).toBe(30_000);
+    expect(new EnebularClient(cfg).uploadTimeoutMs).toBe(300_000);
+  });
+});
+
+describe('describeError', () => {
+  it('reduces an enebular HTTP error to method, path and status', () => {
+    const e = new EnebularHttpError(500, { message: 'secret echo' }, 'PUT', '/projects/p/x');
+    expect(describeError(e)).toBe('enebular PUT /projects/p/x failed with 500');
+    expect(describeError(new AggregateError([e, new Error('b')], 'agg secret echo'))).toBe('enebular PUT /projects/p/x failed with 500; b');
+    expect(describeError(new Error('plain'))).toBe('plain');
   });
 });

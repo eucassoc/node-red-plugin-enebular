@@ -1,6 +1,7 @@
 import { createPublicKey } from "node:crypto";
 import { fingerprint, seal } from "../crypto/sealed";
 import { getAgent, getAgentLogs, LOG_MAX_PAGES, putAgentEnv } from "../enebular/api";
+import { describeError } from "../enebular/client";
 import type { LocalStore } from "../store/files";
 import type { Vault } from "../store/vault";
 import type { Session } from "./session";
@@ -179,7 +180,7 @@ export class Handoff {
       try {
         await this.removeCred(pid, agentId);
       } catch (rmErr) {
-        throw new AggregateError([putErr, rmErr], `credential PUT failed and cleanup failed: ${(putErr as Error)?.message}; ${(rmErr as Error)?.message}`);
+        throw new AggregateError([putErr, rmErr], `credential PUT failed and cleanup failed: ${describeError(putErr)}; ${describeError(rmErr)}`);
       }
       throw putErr;
     }
@@ -215,7 +216,7 @@ export class Handoff {
         if (i < REMOVE_ATTEMPTS - 1) await this.sleep(REMOVE_RETRY_MS);
       }
     }
-    const msg = last instanceof Error ? last.message : String(last);
+    const msg = describeError(last);
     throw new Error(`failed to remove ${ENV_CRED} from agent ${agentId} after ${REMOVE_ATTEMPTS} attempts: ${msg}`);
   }
 }

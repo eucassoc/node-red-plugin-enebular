@@ -22,6 +22,7 @@ const FLOW = [
 type Fake = { url: string; puts: any[]; reqs: string[]; envPuts: any[]; agentEnv: Record<string, string>; setRemote: (f: any[]) => void; close: () => Promise<void> };
 async function fakeEnebular(): Promise<Fake> {
   let remote: any[] = FLOW;
+  let versionsList: any[] = [];
   const puts: any[] = [];
   const reqs: string[] = [];
   const envPuts: any[] = [];
@@ -42,8 +43,8 @@ async function fakeEnebular(): Promise<Fake> {
       if (req.method === "GET" && u.startsWith("/projects/P1/execution-environment/agent/A1/logs/filter?startTime=")) return send(200, { events: [{ message: `[enebular-plugin] pubkey ${AGENT_KEY}`, timestamp: Date.now() }] });
       if (req.method === "GET" && u.startsWith("/projects/P1/execution-environment/agent/A2/logs/filter?")) return send(500, {});
       if (req.method === "PUT" && u === "/projects/P1/flows/F1/source") { puts.push(JSON.parse(b)); return send(200, {}); }
-      if (req.method === "GET" && u.startsWith("/projects/P1/flows/F1/versions")) return send(200, { items: [], pageCount: 1 });
-      if (req.method === "POST" && u === "/projects/P1/flows/F1/versions") { puts.push({ version: JSON.parse(b) }); return send(200, { id: "VN" }); }
+      if (req.method === "GET" && u.startsWith("/projects/P1/flows/F1/versions")) return send(200, { items: versionsList, pageCount: 1 });
+      if (req.method === "POST" && u === "/projects/P1/flows/F1/versions") { puts.push({ version: JSON.parse(b) }); versionsList = [{ id: "VN", createdAt: new Date().toISOString(), sourceCode: { flow: remote, packages: {} } }]; return send(200, { id: "VN" }); }
       if (req.method === "POST" && u === "/projects/P1/execution-environment/agent/deploys/flow") { puts.push({ deploy: JSON.parse(b) }); return send(200, {}); }
       if (req.method === "GET" && u === "/projects/P1/execution-environment/agent/A1/deploys") return send(200, { deploys: [{ id: "d1", assetVersionId: "VN", status: "deployed", createdAt: new Date().toISOString() }] });
       if (req.method === "DELETE" && u === "/projects/P1/assets/AS1") return send(200, {});

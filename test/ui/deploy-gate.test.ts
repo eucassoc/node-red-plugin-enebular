@@ -22,7 +22,7 @@ describe("deploy dialog gate (undeployed editor changes)", () => {
   });
   it("the block message exists in both languages", () => {
     expect(en.deploy.blockedDirty).toBe("Deploy in Node-RED first (undeployed changes are not sent).");
-    expect(ja.deploy.blockedDirty).toBe("まずNode-REDでデプロイしてください（未確定の変更は配信されません）");
+    expect(ja.deploy.blockedDirty).toBe("まず Node-RED でデプロイしてください（未確定の変更は実行環境にデプロイされません）");
   });
   it("is checked when the dialog opens and again on click, and RED.nodes.dirty() feeds it", () => {
     expect(html).toMatch(/deployGate\(RED\.nodes\.dirty\(\)\)/g);
@@ -45,7 +45,7 @@ describe("deploy dialog flow", () => {
 
 describe("conflict choices in the sidebar", () => {
   it("offers reopen / overwrite / cancel in both languages, with the exact labels", () => {
-    expect(ja.conflict.reopen).toBe("enebularの内容を開き直す");
+    expect(ja.conflict.reopen).toBe("enebular の内容を開き直す");
     expect(ja.conflict.overwrite).toBe("手元の内容で上書き");
     expect(ja.common.cancel).toBe("キャンセル");
     expect(en.conflict.reopen).toBe("reopen from enebular");
@@ -57,8 +57,41 @@ describe("conflict choices in the sidebar", () => {
     expect((html.match(/conflictChoices\(/g) ?? []).length).toBeGreaterThanOrEqual(3); // definition + 2 uses
     expect(html).toContain("{ force: true }");
     expect(html).toContain("body.force = true");
-    expect(html).toMatch(/S\.unsaved = \{ payload: payload \}/);
+    expect(html).toMatch(/setUnsaved\(\{ payload: payload \}\)/);
     expect(html).toContain('t("conflict.unsaved")');
     expect(html).toContain('j.error === "conflict"');
   });
 });
+
+describe("review fixes", () => {
+  it("the deploy dialog's conflict cancel leaves the same persistent warning as save-on-deploy", () => {
+    const dlg = html.slice(html.indexOf("function deployDialog(version)"), html.indexOf("function installDialog"));
+    expect(dlg).toMatch(/cancel: function \(\) \{[\s\S]{0,200}setUnsaved\(\{ payload: \{ flows: fl, packages: collectPackages\(fl\) \} \}\)[\s\S]{0,40}render\(\)/);
+  });
+  it("the unsaved warning is kept in sessionStorage inside try/catch", () => {
+    expect(html).toMatch(/function loadUnsaved\(\) \{\s*try \{[^}]*sessionStorage\.getItem\(UNSAVED_KEY\)/);
+    expect(html).toMatch(/function setUnsaved\(v\) \{[\s\S]*?try \{[^}]*sessionStorage\.setItem\(UNSAVED_KEY[\s\S]*?catch/);
+  });
+  it("the dirty-editor block applies to deploy-current only, not to rolling back a version", () => {
+    expect(html).toContain("var gate = version ? null : deployGate(RED.nodes.dirty());");
+    expect(html).toContain("var g = version ? null : deployGate(RED.nodes.dirty());");
+  });
+  it("ja: 配信 is used only for credentials; deploy wording for flows and versions", () => {
+    const lines = Object.entries(flat(ja)).filter(([, v]) => v.includes("配信"));
+    for (const [k, v] of lines) expect(v, k).toMatch(/認証情報/);
+    expect(ja.versions.deployThis).toBe("このバージョンをデプロイ");
+  });
+  it("conflict text says 'opened or last saved' in both languages", () => {
+    expect(en.conflict.message).toMatch(/opened or last saved/);
+    expect(ja.conflict.message).toMatch(/開いたあと、または最後に保存したあと/);
+  });
+  it("one-time baseline notice is shown from /status notices", () => {
+    expect(html).toContain('indexOf("baseline-adopted")');
+    expect(en.notice.baselineAdopted).toBeTruthy();
+  });
+});
+function flat(o: any, p = ""): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(o)) typeof v === "object" ? Object.assign(out, flat(v, p + k + ".")) : (out[p + k] = String(v));
+  return out;
+}

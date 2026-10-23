@@ -151,8 +151,17 @@
   }
 
   // ---------- state ----------
-  var S = { unsaved: null, loading: {}, req: {}, waiters: {}, draft: { email: "", password: "" }, listsKey: null, status: null, projects: [], flows: [], versions: [], versionsLoaded: false, agents: [], error: {} };
+  var S = { unsaved: loadUnsaved(), loading: {}, req: {}, waiters: {}, draft: { email: "", password: "" }, listsKey: null, status: null, projects: [], flows: [], versions: [], versionsLoaded: false, agents: [], error: {} };
   // The Versions section is collapsed by default; the choice is remembered for this browser session only.
+  // The "not saved to enebular" warning survives a reload (this browser session only).
+  var UNSAVED_KEY = "enebular.unsaved";
+  function loadUnsaved() {
+    try { var v = sessionStorage.getItem(UNSAVED_KEY); return v ? JSON.parse(v) : null; } catch (e) { return null; }
+  }
+  function setUnsaved(v) {
+    S.unsaved = v;
+    try { if (v) sessionStorage.setItem(UNSAVED_KEY, JSON.stringify(v)); else sessionStorage.removeItem(UNSAVED_KEY); } catch (e) { /* storage unavailable or full: kept in memory only */ }
+  }
   var VERSIONS_OPEN_KEY = "enebular.versionsOpen";
   function versionsOpen() {
     try { return sessionStorage.getItem(VERSIONS_OPEN_KEY) === "1"; } catch (e) { return false; }
@@ -204,7 +213,7 @@
   }
   function sendSave(payload) {
     return api("POST", "save", payload).done(function () {
-      S.unsaved = null; render();
+      setUnsaved(null); render();
       RED.notify(t("save.saved"), { type: "success", timeout: 2000 });
     }).fail(function (xhr) {
       if (isConflict(xhr)) {
@@ -213,7 +222,7 @@
           buttons: conflictChoices({
             done: function () { cn.close(); },
             overwrite: function () { sendSave(Object.assign({}, payload, { force: true })); },
-            cancel: function () { S.unsaved = { payload: payload }; render(); }
+            cancel: function () { setUnsaved({ payload: payload }); render(); }
           })
         });
         return;
@@ -271,7 +280,10 @@
     return waiter.promise();
   }
   function loadStatus() {
-    return load("status", "status", function (s) { S.status = s; }, function () { S.status = null; });
+    return load("status", "status", function (s) {
+      S.status = s;
+      if (s && Array.isArray(s.notices) && s.notices.indexOf("baseline-adopted") >= 0) RED.notify(t("notice.baselineAdopted"), "warning");
+    }, function () { S.status = null; });
   }
   function loadProjects() { return load("projects", "projects", function (r) { S.projects = items(r); }); }
   function loadFlows() { return load("flows", "flows", function (r) { S.flows = items(r); }); }
@@ -629,7 +641,8 @@
    * this Node-RED, saved to enebular first when needed). With a version (rollback) it deploys exactly that version.
    */
   function deployDialog(version) {
-    var gate = deployGate(RED.nodes.dirty());
+    // Only "deploy the current state" depends on the editor being deployed; a rollback sends a stored version.
+    var gate = version ? null : deployGate(RED.nodes.dirty());
     if (gate) { RED.notify(t(gate), "warning"); return; }
     if (!S.agents.length) { RED.notify(t("deploy.noAgents"), "warning"); return; }
     var checks = {};
@@ -654,7 +667,7 @@
       { text: t("common.close"), click: function (dd) { dd.dialog("close"); } },
       { text: t("common.deploy"), guard: true, click: function () {
         msg.empty();
-        var g = deployGate(RED.nodes.dirty());
+        var g = version ? null : deployGate(RED.nodes.dirty());
         if (g) { msg.append(errLine(t(g))); return; }
         var ids = Object.keys(checks).filter(function (k) { return checks[k].prop("checked"); });
         if (!ids.length) { msg.append(errLine(t("err.selectAgent"))); return; }
@@ -692,7 +705,12 @@
               var bar = el("div", "enb-row");
               conflictChoices({
                 done: function () { bar.remove(); },
-                overwrite: function () { start(ids, true); }
+                overwrite: function () { start(ids, true); },
+                cancel: function () {
+                  var fl = RED.nodes.createCompleteNodeSet({ credentials: false });
+                  setUnsaved({ payload: { flows: fl, packages: collectPackages(fl) } });
+                  render();
+                }
               }).forEach(function (ch) { bar.append(btn(ch.text, ch["class"] || "", function () { ch.click(); })); });
               progress.append(bar);
             }

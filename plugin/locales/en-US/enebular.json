@@ -40,7 +40,7 @@
     "titleRequired": "Title is required",
     "selectAgent": "Select at least one execution environment",
     "saveFailed": "Could not save the flow to enebular: __reason__",
-    "conflict": "The flow on enebular was changed by someone else since you opened it."
+    "conflict": "The flow on enebular was changed by someone else since you opened or last saved it."
   },
   "loading": {
     "status": "Loading...",
@@ -180,14 +180,15 @@
     "unknown": "unknown"
   },
   "notice": {
-    "warning": "enebular: __message__"
+    "warning": "enebular: __message__",
+    "baselineAdopted": "enebular: no earlier copy of this flow was known here, so the current enebular flow was taken as the starting point without a conflict check."
   },
   "conflict": {
-    "message": "The flow on enebular was changed by someone else since you opened it. Nothing was saved.",
+    "message": "The flow on enebular was changed by someone else since you opened or last saved it. Nothing was saved.",
     "reopen": "reopen from enebular",
     "overwrite": "overwrite with local",
     "overwriteTitle": "Overwrite the flow on enebular",
     "overwriteConfirm": "Overwrite the flow on enebular with this editor's flows? The other person's changes will be lost.",
-    "unsaved": "Not saved to enebular: the flow there was changed by someone else."
+    "unsaved": "Not saved to enebular: the flow there was changed by someone else since you opened or last saved it."
   }
 }

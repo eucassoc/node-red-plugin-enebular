@@ -4,10 +4,10 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { createFileVersion, deleteAsset, deployFile, getAgent, getAgentDeploys, getAgentLogs, putAgentEnv, uploadFileAsset } from "../enebular/api";
+import { createFileVersion, deleteAsset, deployFile, getAgent, getAgentDeploys, getAgentLogs, LOG_MAX_PAGES, putAgentEnv, uploadFileAsset } from "../enebular/api";
 import { isDeployDone, isDeployFailed } from "./deploy";
 import type { SerialQueue } from "../ops/queue";
-import { LOG_SKEW_MS, logsSince, parsePluginLines } from "./handoff";
+import { LOG_SKEW_MS, logsSince, parsePluginLines, type Warn } from "./handoff";
 import type { Session } from "./session";
 
 const run = promisify(execFile);
@@ -46,6 +46,9 @@ export type InstallState = "uploading" | "deploying" | "waiting" | "restarting" 
 export type InstallJob = { state: InstallState; detail?: string };
 export type InstallOpts = {
   build?: () => Promise<Buffer>;
+  warn?: Warn;
+  /** After an install-fail line, how long to wait for this job's deploy record before failing (default 5 min). */
+  failConfirmMs?: number;
   pollMs?: number;
   installTimeoutMs?: number;
   pubkeyTimeoutMs?: number;
@@ -57,6 +60,8 @@ export class InstallService {
   private readonly jobs = new Map<string, InstallJob>();
   private readonly build: () => Promise<Buffer>;
   private readonly pollMs: number;
+  private readonly warn: Warn;
+  private readonly failConfirmMs: number;
   private readonly installTimeoutMs: number;
   private readonly pubkeyTimeoutMs: number;
   private readonly now: () => number;
@@ -69,6 +74,8 @@ export class InstallService {
   ) {
     this.build = opts.build ?? (() => buildInstaller(resolve(__dirname, "..", "..")));
     this.pollMs = opts.pollMs ?? 15_000;
+    this.warn = opts.warn ?? (() => {});
+    this.failConfirmMs = opts.failConfirmMs ?? 5 * 60_000;
     this.installTimeoutMs = opts.installTimeoutMs ?? 35 * 60_000;
     this.pubkeyTimeoutMs = opts.pubkeyTimeoutMs ?? 10 * 60_000;
     this.now = opts.now ?? Date.now;
@@ -124,22 +131,7 @@ export class InstallService {
     await deployFile(this.s.client(), pid, { assetId, assetVersionId: version.id, targetIds: [agentId] });
 
     job.state = "waiting";
-    const deadline = startedAt + this.installTimeoutMs;
-    let result: { ok: boolean; detail: string } | undefined;
-    for (;;) {
-      await this.sleep(this.pollMs);
-      const logs = await getAgentLogs(this.s.client(), pid, agentId, { startTime: startedAt - LOG_SKEW_MS, endTime: this.now() });
-      result = parsePluginLines(logsSince(logs, startedAt - LOG_SKEW_MS)).install;
-      if (!result) {
-        // enebular's log pipeline can drop lines (verified: ~30 s lost during an install), so the file deploy's own
-        // status is a second signal: the installer exits 0 only after install-ok, non-zero after install-fail.
-        const dep = await getAgentDeploys(this.s.client(), pid, agentId);
-        if (isDeployDone(dep, version.id, startedAt - LOG_SKEW_MS)) result = { ok: true, detail: "installed (deploy status; log line not received)" };
-        else if (isDeployFailed(dep, version.id, startedAt - LOG_SKEW_MS)) result = { ok: false, detail: "installer failed (deploy status; log line not received)" };
-      }
-      if (result || this.now() >= deadline) break;
-    }
-    if (!result) return { ok: false, detail: "install timed out waiting for the agent" };
+    const result = await this.waitForInstall(pid, agentId, version.id, startedAt);
     if (!result.ok) return { ok: false, detail: result.detail };
 
     job.state = "restarting";
@@ -152,7 +144,8 @@ export class InstallService {
       for (;;) {
         await this.sleep(this.pollMs);
         const logs = await getAgentLogs(this.s.client(), pid, agentId, { startTime: restartedAt - LOG_SKEW_MS, endTime: this.now() });
-        if (parsePluginLines(logsSince(logs, restartedAt - LOG_SKEW_MS)).pubkey) { seen = true; break; }
+        if (logs.truncated) this.warn(`agent ${agentId}: log window truncated at ${LOG_MAX_PAGES} pages while waiting for the pubkey`);
+        if (parsePluginLines(logsSince(logs.events, restartedAt - LOG_SKEW_MS)).pubkey) { seen = true; break; }
         if (this.now() >= pkDeadline) break;
       }
     } catch (e) {
@@ -167,6 +160,36 @@ export class InstallService {
     }
     if (failure) throw failure;
     return seen ? { ok: true, detail: result.detail } : { ok: false, detail: "agent did not report its public key after restart" };
+  }
+
+  /**
+   * Decides the outcome of this job's installer run. The file deploy record for THIS job's version decides when it
+   * is final ("deployed": the installer exited 0, only after install-ok; "deployFail": every automatic retry failed).
+   * Log lines are only a hint: enebular can drop them (verified), and an install-fail may come from an earlier
+   * automatic retry that a later retry fixed. An install-fail line therefore waits (bounded by failConfirmMs) for the
+   * deploy record before the job fails; an install-ok line is accepted at once (the installer exits 0 right after it).
+   */
+  private async waitForInstall(pid: string, agentId: string, versionId: string, startedAt: number): Promise<{ ok: boolean; detail: string }> {
+    const deadline = startedAt + this.installTimeoutMs;
+    const since = startedAt - LOG_SKEW_MS;
+    let failSeenAt: number | undefined;
+    let failDetail = "";
+    for (;;) {
+      await this.sleep(this.pollMs);
+      const dep = await getAgentDeploys(this.s.client(), pid, agentId);
+      const logs = await getAgentLogs(this.s.client(), pid, agentId, { startTime: since, endTime: this.now() });
+      if (logs.truncated) this.warn(`agent ${agentId}: log window truncated at ${LOG_MAX_PAGES} pages while waiting for the installer`);
+      const line = parsePluginLines(logsSince(logs.events, since)).install;
+      if (isDeployDone(dep, versionId, since)) return { ok: true, detail: line?.ok ? line.detail : "installed (deploy status; log line not received)" };
+      if (isDeployFailed(dep, versionId, since)) return { ok: false, detail: line && !line.ok ? line.detail : "installer failed (deploy status; log line not received)" };
+      if (line?.ok) return { ok: true, detail: line.detail };
+      if (line && !line.ok) {
+        failSeenAt ??= this.now();
+        failDetail = line.detail;
+        if (this.now() - failSeenAt >= this.failConfirmMs) return { ok: false, detail: `${failDetail} (deploy record not final)` };
+      }
+      if (this.now() >= deadline) return failSeenAt !== undefined ? { ok: false, detail: failDetail } : { ok: false, detail: "install timed out waiting for the agent" };
+    }
   }
 
   /** Makes the agent restart Node-RED by changing its env set. Returns true if NRPE_PLUGIN_RESTART was added. */

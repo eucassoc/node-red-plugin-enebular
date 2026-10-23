@@ -111,6 +111,30 @@ describe("DeployService", () => {
     expect(job.perAgent.A).toEqual({ deploy: "failed", cred: "skipped" });
     expect(job.perAgent.B.cred).toBe("acked");
   });
+  it("a flow deploy that ends deployFail (verified real status) fails that agent and skips its handoff", async () => {
+    const t = setup((a) => deps(dep(a === "A" ? "deployFail" : "deployed")));
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const job = await settle(t.svc, t.svc.start("F1", "V1", ["A", "B"]));
+    expect(job.state).toBe("failed");
+    expect(job.perAgent.A).toEqual({ deploy: "failed", cred: "skipped" });
+    expect(job.perAgent.B).toEqual({ deploy: "done", cred: "acked" });
+    expect(t.envs.A).not.toHaveProperty("NRPE_PLUGIN_CRED");
+  });
+  it("with several records of the same version, the newest decides (older deployed, newer deployFail)", async () => {
+    const older = { ...dep("deployed", "V1", "2100-01-01T00:00:00.000Z"), id: "d-old" };
+    const newer = { ...dep("deployFail", "V1", "2100-01-01T00:00:09.000Z"), id: "d-new" };
+    const t = setup(() => deps(older, newer)); // list order must not matter
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const job = await settle(t.svc, t.svc.start("F1", "V1", ["A"]));
+    expect(job.perAgent.A).toEqual({ deploy: "failed", cred: "skipped" });
+    const t2 = setup(() => deps({ ...older, status: "deployFail" }, { ...newer, status: "deployed" }));
+    await t2.session.login("a@b.c", "pw");
+    t2.session.setProject("P1");
+    const job2 = await settle(t2.svc, t2.svc.start("F1", "V1", ["A"]));
+    expect(job2.perAgent.A).toEqual({ deploy: "done", cred: "acked" });
+  });
   it("deploy timeout and API failure", async () => {
     const t = setup(() => deps(dep("deploying")));
     await t.session.login("a@b.c", "pw");

@@ -112,13 +112,14 @@ export function registerRoutes(RED: RED): void {
     const session = new Session(store, fetchImpl);
     const vault = new Vault(store);
     const queue = new SerialQueue();
-    const keys = new AgentKeys(store);
-    const handoff = new Handoff(session, vault, keys);
+    const warn = (m: string) => RED.log.warn(`[enebular] ${m}`);
+    const keys = new AgentKeys(store, warn);
+    const handoff = new Handoff(session, vault, keys, { warn });
     ctx = {
       store, session, vault, queue, keys,
       flows: new FlowService(session, vault, queue),
       deploy: new DeployService(session, queue, handoff),
-      install: new InstallService(session, queue),
+      install: new InstallService(session, queue, { warn }),
     };
     return ctx;
   }

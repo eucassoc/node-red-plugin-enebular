@@ -99,8 +99,8 @@ async function read(aid: string): Promise<void> {
   await step("agent-deploys", () => api.getAgentDeploys(c, pid, aid));
   await step("assets", () => c.request("GET", `/projects/${encodeURIComponent(pid)}/assets`));
   await step("agent-logs", async () => {
-    const logs = await api.getAgentLogs(c, pid, aid);
-    return { count: logs.length, first: logs[0]?.timestamp, last: logs.at(-1)?.timestamp };
+    const { events, truncated } = await api.getAgentLogs(c, pid, aid, { startTime: Date.now() - 15 * 60_000 });
+    return { count: events.length, truncated, first: events[0]?.timestamp, last: events.at(-1)?.timestamp };
   });
   if (demoFlow) {
     const vs = await step("demo-flow-versions", () => api.listVersions(c, pid, demoFlow));

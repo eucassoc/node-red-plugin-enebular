@@ -1,6 +1,6 @@
 import { createPublicKey } from "node:crypto";
 import { fingerprint, seal } from "../crypto/sealed";
-import { getAgent, getAgentLogs, putAgentEnv } from "../enebular/api";
+import { getAgent, getAgentLogs, LOG_MAX_PAGES, putAgentEnv } from "../enebular/api";
 import type { LocalStore } from "../store/files";
 import type { Vault } from "../store/vault";
 import type { Session } from "./session";
@@ -16,8 +16,11 @@ const REMOVE_RETRY_MS = 1000;
 const ID = /^[A-Za-z0-9_-]+$/;
 /** Agent log timestamps come from another clock: log windows start this much before our own send/start time (R11). */
 export const LOG_SKEW_MS = 60_000;
-/** How far back a key refresh looks for the agent's boot-time pubkey line (keys are stored once learned). */
+/** How far back the pre-handoff key refresh looks for the agent's boot-time pubkey line (keys are stored once learned). */
 export const KEY_LOOKBACK_MS = 6 * 60 * 60_000;
+/** The agent-list refresh (GET /agents, every sidebar refresh, all agents) looks back only this far. */
+export const KEY_LIST_LOOKBACK_MS = 30 * 60_000;
+export type Warn = (msg: string) => void;
 
 /**
  * Normalizes an agent log timestamp to epoch ms. enebular returns epoch-ms numbers (verified); also accept
@@ -91,7 +94,10 @@ function validX25519(b64: string): boolean {
 
 /** Trust-on-first-use store of agent public keys, persisted in agents.json. */
 export class AgentKeys {
-  constructor(private readonly store: LocalStore) {}
+  constructor(
+    private readonly store: LocalStore,
+    private readonly warn: Warn = () => {},
+  ) {}
 
   private all(): Record<string, AgentKey> {
     return this.store.readJson<Record<string, AgentKey>>(FILE) ?? {};
@@ -103,12 +109,15 @@ export class AgentKeys {
     return Object.prototype.hasOwnProperty.call(all, agentId) ? all[agentId] : undefined;
   }
 
-  async refresh(s: Session, agentId: string): Promise<AgentKeyResult | undefined> {
+  /** Learns the agent's key from its logs (TOFU). lookbackMs: KEY_LIST_LOOKBACK_MS for listings, KEY_LOOKBACK_MS before a handoff. */
+  async refresh(s: Session, agentId: string, lookbackMs: number = KEY_LIST_LOOKBACK_MS): Promise<AgentKeyResult | undefined> {
     if (!ID.test(agentId)) throw new Error(`invalid agentId: ${JSON.stringify(agentId)}`);
     const pid = s.config().projectId;
     if (!pid) throw new Error("no project selected");
     const known = this.get(agentId);
-    const seen = parsePluginLines(await getAgentLogs(s.client(), pid, agentId, { startTime: Date.now() - KEY_LOOKBACK_MS })).pubkey;
+    const logs = await getAgentLogs(s.client(), pid, agentId, { startTime: Date.now() - lookbackMs });
+    if (logs.truncated) this.warn(`agent ${agentId}: log window truncated at ${LOG_MAX_PAGES} pages; using the newest stream for the key`);
+    const seen = parsePluginLines(logs.events).pubkey;
     if (!seen || !validX25519(seen)) return known;
     if (known) return seen === known.publicKey ? known : { ...known, keyChanged: true };
     const rec: AgentKey = { publicKey: seen, fingerprint: fingerprint(seen), firstSeen: new Date().toISOString() };
@@ -119,6 +128,7 @@ export class AgentKeys {
 
 export type HandoffResult = "acked" | "timeout" | "no-pubkey" | "key-changed";
 export type HandoffOpts = {
+  warn?: Warn;
   timeoutMs?: number;
   pollMs?: number;
   now?: () => number;
@@ -126,6 +136,7 @@ export type HandoffOpts = {
 };
 
 export class Handoff {
+  private readonly warn: Warn;
   private readonly timeoutMs: number;
   private readonly pollMs: number;
   private readonly now: () => number;
@@ -137,6 +148,7 @@ export class Handoff {
     private readonly keys: AgentKeys,
     opts: HandoffOpts = {},
   ) {
+    this.warn = opts.warn ?? (() => {});
     this.timeoutMs = opts.timeoutMs ?? 300_000;
     this.pollMs = opts.pollMs ?? 15_000;
     this.now = opts.now ?? Date.now;
@@ -146,7 +158,7 @@ export class Handoff {
   async send(flowId: string, agentId: string): Promise<HandoffResult> {
     const pid = this.s.config().projectId;
     if (!pid) throw new Error("no project selected");
-    const key = await this.keys.refresh(this.s, agentId);
+    const key = await this.keys.refresh(this.s, agentId, KEY_LOOKBACK_MS);
     if (!key) return "no-pubkey";
     if (key.keyChanged) return "key-changed";
     const c = this.s.client();
@@ -183,7 +195,8 @@ export class Handoff {
     for (;;) {
       await this.sleep(this.pollMs);
       const logs = await getAgentLogs(this.s.client(), pid, agentId, { startTime: sentAt - LOG_SKEW_MS, endTime: this.now() });
-      if (parsePluginLines(logs).acks.some((a) => a.flowId === flowId && a.sentAt === sentAt)) return "acked";
+      if (logs.truncated) this.warn(`agent ${agentId}: log window truncated at ${LOG_MAX_PAGES} pages while waiting for cred-ack`);
+      if (parsePluginLines(logs.events).acks.some((a) => a.flowId === flowId && a.sentAt === sentAt)) return "acked";
       if (this.now() >= deadline) return "timeout";
     }
   }

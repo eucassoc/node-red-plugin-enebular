@@ -20,6 +20,7 @@ type Opts = {
   env?: Record<string, string>;
   failDelete?: boolean;
   deployStatus?: string; // status of the file deploy record (log line may be missing: enebular drops lines)
+  deploySeq?: (string | undefined)[]; // status per deploys poll (last one repeats); overrides deployStatus
 };
 
 function setup(o: Opts) {
@@ -27,6 +28,7 @@ function setup(o: Opts) {
   let env: Record<string, string> = { ...(o.env ?? { FOO: "bar" }) };
   const envPuts: Record<string, string>[] = [];
   let deployed = false;
+  let deployPolls = 0;
   let restarted = false;
   const f = fakeFetch((c: Call) => {
     const u = c.url;
@@ -38,7 +40,8 @@ function setup(o: Opts) {
     if (c.method === "POST" && u.endsWith("/deploys/file")) { deployed = true; return { status: 200, body: {} }; }
     if (c.method === "DELETE" && u.endsWith("/assets/AS1")) return o.failDelete ? { status: 500, body: {} } : { status: 200, body: {} };
     if (c.method === "GET" && u.endsWith("/agent/A/deploys")) {
-      const deploys = deployed && o.deployStatus ? [{ assetVersionId: "V1", status: o.deployStatus, createdAt: new Date(clock.t).toISOString(), actionType: "deviceStateFile" }] : [];
+      const st = o.deploySeq ? o.deploySeq[Math.min(deployPolls++, o.deploySeq.length - 1)] : o.deployStatus;
+      const deploys = deployed && st ? [{ assetVersionId: "V1", status: st, createdAt: new Date(clock.t).toISOString(), actionType: "deviceStateFile" }] : [];
       return { status: 200, body: { deploys } };
     }
     if (u.endsWith("/agent/A")) return { status: 200, body: { device: { id: "A", deviceInfo: { envVariables: { ...env } } } } };
@@ -178,6 +181,37 @@ describe("InstallService", () => {
     expect(j2.detail).toMatch(/installer failed/);
     expect(deletes(bad.f)).toHaveLength(1);
     expect(bad.envPuts).toHaveLength(0); // no restart after a failed install
+  });
+
+  it("an install-fail line does not decide when this job's deploy record later reaches deployed (retry fixed it)", async () => {
+    const t = setup({ installLine: "install-fail backup", deploySeq: [undefined, undefined, "deployed"], pubkey: true });
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const job = await settle(t.svc, t.svc.start("A"));
+    expect(job.state).toBe("done");
+    expect(deletes(t.f)).toHaveLength(1);
+  });
+
+  it("an install-fail line confirmed by deployFail fails with the log's reason", async () => {
+    const t = setup({ installLine: "install-fail npm install", deploySeq: [undefined, "deployFail"] });
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const job = await settle(t.svc, t.svc.start("A"));
+    expect(job.state).toBe("failed");
+    expect(job.detail).toBe("npm install");
+    expect(t.envPuts).toHaveLength(0);
+  });
+
+  it("an install-fail line without a final deploy record fails only after the bounded wait", async () => {
+    const t = setup({ installLine: "install-fail npm install" });
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const job = await settle(t.svc, t.svc.start("A"));
+    expect(job.state).toBe("failed");
+    expect(job.detail).toBe("npm install (deploy record not final)");
+    const waited = t.clock.t - 1_000_000;
+    expect(waited).toBeGreaterThanOrEqual(5 * 60_000);
+    expect(waited).toBeLessThan(35 * 60_000);
   });
 
   it("rejects an invalid agentId", () => {

@@ -136,13 +136,13 @@ describe('api routes', () => {
     const { client, calls } = setup({ events: [{ eventId: 'e', message: 'm', timestamp: 2, extra: 1 }, { timestamp: 3 }] });
     const res = await api.getAgentLogs(client, 'p1', 'a1', { startTime: 1000.7, endTime: 2000 });
     expect(calls[1].url).toBe(`${base}/projects/p1/execution-environment/agent/a1/logs/filter?startTime=1000&endTime=2000`);
-    expect(res).toEqual([{ message: 'm', timestamp: 2 }, { message: '', timestamp: 3 }]);
+    expect(res).toEqual({ events: [{ message: 'm', timestamp: 2 }, { message: '', timestamp: 3 }], truncated: false });
   });
 
   it('getAgentLogs unwraps the JSON envelope of agent-internal lines (verified shape)', async () => {
     const env = JSON.stringify({ module: 'asset-man', context: 'internal', level: 'info', message: 'Output: [enebular-plugin] install-ok 0.1.0' });
     const { client } = setup({ events: [{ message: env, timestamp: 1 }, { message: '23 Oct - [info] plain', timestamp: 2 }, { message: '{not json', timestamp: 3 }, { message: '{"level":"info"}', timestamp: 4 }] });
-    expect((await api.getAgentLogs(client, 'p1', 'a1', { startTime: 0 })).map((l) => l.message)).toEqual([
+    expect((await api.getAgentLogs(client, 'p1', 'a1', { startTime: 0 })).events.map((l) => l.message)).toEqual([
       'Output: [enebular-plugin] install-ok 0.1.0', '23 Oct - [info] plain', '{not json', '{"level":"info"}',
     ]);
   });
@@ -159,19 +159,37 @@ describe('api routes', () => {
       return { status: 200, body: pages[tok] };
     });
     const client = new EnebularClient(cfg, f.fetchImpl);
-    expect(await api.getAgentLogs(client, 'p1', 'a1', { startTime: 1, endTime: 9 })).toEqual([{ message: 'a', timestamp: 1 }, { message: 'b', timestamp: 2 }]);
+    expect(await api.getAgentLogs(client, 'p1', 'a1', { startTime: 1, endTime: 9 })).toEqual({ events: [{ message: 'a', timestamp: 1 }, { message: 'b', timestamp: 2 }], truncated: false });
     expect(f.calls.slice(1).map((c) => new URL(c.url).searchParams.get('nextToken'))).toEqual([null, 'T1', 'T2/+']);
   });
 
-  it('getAgentLogs caps the number of pages', async () => {
+  it('getAgentLogs caps the pages, sets truncated and merges the newest stream so the newest pubkey is not missed', async () => {
     let n = 0;
-    const f = fakeFetch((c) => (c.url.endsWith('/auth/login') ? { status: 200, body: { token: 't' } } : { status: 200, body: { events: [], nextToken: `t${++n}` } }));
-    expect(await api.getAgentLogs(new EnebularClient(cfg, f.fetchImpl), 'p1', 'a1', { startTime: 1 })).toEqual([]);
-    expect(f.calls.length - 1).toBe(20);
+    const f = fakeFetch((c) => {
+      if (c.url.endsWith('/auth/login')) return { status: 200, body: { token: 't' } };
+      if (c.url.endsWith('/agent/a1/logs')) {
+        // newest stream: an older duplicate of a page line, the newest pubkey, and a line outside the window
+        return { status: 200, body: { logEventsInfo: { events: [
+          { message: 'old', timestamp: 5 },
+          { message: JSON.stringify({ context: 'service.node-red', message: '[enebular-plugin] pubkey NEWEST' }), timestamp: 900 },
+          { message: 'after window', timestamp: 5000 },
+        ] } } };
+      }
+      n++;
+      return { status: 200, body: { events: n === 1 ? [{ message: 'old', timestamp: 5 }, { message: '[enebular-plugin] pubkey OLDER', timestamp: 6 }] : [], nextToken: `t${n}` } };
+    });
+    const res = await api.getAgentLogs(new EnebularClient(cfg, f.fetchImpl), 'p1', 'a1', { startTime: 1, endTime: 1000 });
+    expect(n).toBe(api.LOG_MAX_PAGES);
+    expect(res.truncated).toBe(true);
+    expect(res.events).toEqual([
+      { message: 'old', timestamp: 5 },
+      { message: '[enebular-plugin] pubkey OLDER', timestamp: 6 },
+      { message: '[enebular-plugin] pubkey NEWEST', timestamp: 900 },
+    ]);
   });
 
   it('getAgentLogs returns [] when there are no events and rejects a bad window', async () => {
-    expect(await api.getAgentLogs(setup({}).client, 'p1', 'a1', { startTime: 1 })).toEqual([]);
+    expect(await api.getAgentLogs(setup({}).client, 'p1', 'a1', { startTime: 1 })).toEqual({ events: [], truncated: false });
     await expect(api.getAgentLogs(setup({}).client, 'p1', 'a1', { startTime: NaN })).rejects.toThrow(/invalid log window/);
   });
 

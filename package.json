@@ -10,7 +10,8 @@
   "node-red": { "plugins": { "enebular": "plugin/enebular.js" } },
   "scripts": {
     "build": "tsc",
-    "test": "vitest run",
+    "test": "npm run typecheck:scripts && vitest run",
+    "typecheck:scripts": "tsc -p tsconfig.scripts.json",
     "prepack": "npm run build",
     "dev:fake": "node scripts/fake-enebular.mjs",
     "dev:local": "bash scripts/dev-local.sh"

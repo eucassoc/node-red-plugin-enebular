@@ -132,21 +132,29 @@ export function unwrapLogMessage(m: unknown): string {
 }
 
 export type LogWindow = { startTime: number; endTime?: number };
-const LOG_MAX_PAGES = 20;
+export type LogEvent = { message: string; timestamp: number };
+/** truncated: the page cap was hit, so lines in the middle of the window may be missing (the newest stream is merged in). */
+export type LogResult = { events: LogEvent[]; truncated: boolean };
+export const LOG_MAX_PAGES = 20;
 
 /**
  * Agent log events in [startTime, endTime] (ms; endTime defaults to now), oldest first (verified).
  * GET .../logs returns only the newest log stream, so lines are lost when a stream rolls over between polls;
  * GET .../logs/filter?startTime&endTime returns {events, nextToken} across streams. Follows nextToken
- * (at most LOG_MAX_PAGES pages; stops on a missing or repeated token). Lines reach enebular ~30-60 s late.
+ * (at most LOG_MAX_PAGES pages; stops on a missing or repeated token). Lines reach enebular ~30-60 s late,
+ * and enebular's pipeline can drop lines (verified), so callers must tolerate a missing line.
+ * When the page cap is hit, the newest pages are the ones not read; the latest stream (GET .../logs) is then
+ * merged in so the newest lines (e.g. the latest pubkey) are not missed, and `truncated` is set.
  */
-export async function getAgentLogs(c: EnebularClient, pid: string, aid: string, w: LogWindow) {
+export async function getAgentLogs(c: EnebularClient, pid: string, aid: string, w: LogWindow): Promise<LogResult> {
   const start = Math.floor(w.startTime);
   const end = Math.floor(w.endTime ?? Date.now());
   if (!Number.isFinite(start) || !Number.isFinite(end)) throw new Error('invalid log window');
-  const out: { message: string; timestamp: number }[] = [];
+  const out: LogEvent[] = [];
   let token: string | undefined;
-  for (let page = 0; page < LOG_MAX_PAGES; page++) {
+  let truncated = false;
+  for (let page = 0; ; page++) {
+    if (page >= LOG_MAX_PAGES) { truncated = true; break; }
     const q = `startTime=${start}&endTime=${end}${token ? `&nextToken=${encodeURIComponent(token)}` : ''}`;
     const res = await c.request<{ events?: { message?: string; timestamp?: number }[]; nextToken?: string | null }>(
       'GET',
@@ -157,7 +165,25 @@ export async function getAgentLogs(c: EnebularClient, pid: string, aid: string, 
     if (!next || next === token) break;
     token = next;
   }
-  return out;
+  if (truncated) {
+    const seen = new Set(out.map((e) => `${e.timestamp}\u0000${e.message}`));
+    for (const e of await getLatestLogStream(c, pid, aid)) {
+      if (e.timestamp < start || e.timestamp > end) continue;
+      const k = `${e.timestamp}\u0000${e.message}`;
+      if (!seen.has(k)) { seen.add(k); out.push(e); }
+    }
+    out.sort((a, b) => a.timestamp - b.timestamp);
+  }
+  return { events: out, truncated };
+}
+
+/** The newest log stream only (GET .../logs; verified shape {logEventsInfo: {events}}). */
+export async function getLatestLogStream(c: EnebularClient, pid: string, aid: string): Promise<LogEvent[]> {
+  const res = await c.request<{ logEventsInfo?: { events?: { message?: string; timestamp?: number }[] } }>(
+    'GET',
+    `${agentBase(pid)}/${encodeURIComponent(aid)}/logs`,
+  );
+  return (res?.logEventsInfo?.events ?? []).map((e) => ({ message: unwrapLogMessage(e.message), timestamp: e.timestamp ?? 0 }));
 }
 
 export function deployFlow(c: EnebularClient, pid: string, args: DeployArgs) {

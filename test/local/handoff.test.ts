@@ -7,7 +7,7 @@ import { LocalStore } from "../../src/store/files";
 import { Vault } from "../../src/store/vault";
 import { Session } from "../../src/local/session";
 import { generateKeyPair, fingerprint, open } from "../../src/crypto/sealed";
-import { logTimeMs, parsePluginLines, AgentKeys, Handoff } from "../../src/local/handoff";
+import { logTimeMs, parsePluginLines, AgentKeys, Handoff, KEY_LIST_LOOKBACK_MS, KEY_LOOKBACK_MS } from "../../src/local/handoff";
 
 const P = "[enebular-plugin] ";
 let dir: string;
@@ -136,6 +136,53 @@ describe("AgentKeys (TOFU)", () => {
   });
 });
 
+describe("AgentKeys.refresh log window (fix round 1)", () => {
+  function keyWorld(pagesWithToken: boolean) {
+    const older = generateKeyPair().publicKey;
+    const newest = generateKeyPair().publicKey;
+    const starts: number[] = [];
+    const f = fakeFetch((c: Call) => {
+      if (c.url.endsWith("/auth/login")) return { status: 200, body: { token: "T" } };
+      if (c.url.includes("/agent/A1/logs/filter?")) {
+        starts.push(Number(new URL(c.url).searchParams.get("startTime")));
+        const first = !new URL(c.url).searchParams.get("nextToken");
+        return { status: 200, body: { events: first ? [{ message: `${P}pubkey ${older}`, timestamp: Date.now() - 60_000 }] : [], ...(pagesWithToken ? { nextToken: `t${starts.length}` } : {}) } };
+      }
+      if (c.url.endsWith("/agent/A1/logs")) return { status: 200, body: { logEventsInfo: { events: [{ message: `${P}pubkey ${newest}`, timestamp: Date.now() - 1000 }] } } };
+      return { status: 404, body: {} };
+    });
+    const store = new LocalStore(dir, "sec");
+    const session = new Session(store, f.fetchImpl);
+    const warnings: string[] = [];
+    const keys = new AgentKeys(store, (m) => warnings.push(m));
+    return { f, session, keys, warnings, starts, older, newest };
+  }
+
+  it("a truncated window still finds the newest pubkey (merged from the latest stream) and warns", async () => {
+    const k = keyWorld(true);
+    await k.session.login("a@b.c", "pw");
+    k.session.setProject("P1");
+    const r = await k.keys.refresh(k.session, "A1");
+    expect(r?.publicKey).toBe(k.newest);
+    expect(k.warnings.some((w) => /truncated/.test(w))).toBe(true);
+    expect(k.f.calls.some((c) => c.url.endsWith("/agent/A1/logs"))).toBe(true);
+  });
+
+  it("listing looks back 30 min; the pre-handoff refresh 6 h; no warning when not truncated", async () => {
+    const k = keyWorld(false);
+    await k.session.login("a@b.c", "pw");
+    k.session.setProject("P1");
+    const t0 = Date.now();
+    expect((await k.keys.refresh(k.session, "A1"))?.publicKey).toBe(k.older);
+    await k.keys.refresh(k.session, "A1", KEY_LOOKBACK_MS);
+    expect(KEY_LIST_LOOKBACK_MS).toBe(30 * 60_000);
+    expect(Math.abs(t0 - KEY_LIST_LOOKBACK_MS - k.starts[0])).toBeLessThan(5_000);
+    expect(Math.abs(t0 - KEY_LOOKBACK_MS - k.starts[1])).toBeLessThan(5_000);
+    expect(k.warnings).toEqual([]);
+    expect(k.f.calls.some((c) => c.url.endsWith("/agent/A1/logs"))).toBe(false);
+  });
+});
+
 describe("Handoff", () => {
   it("acked path removes env", async () => {
     const w = world({ dir, env: { FOO: "bar" } });
@@ -150,6 +197,9 @@ describe("Handoff", () => {
     // enebular answers 400 to any env name starting with ENEBULAR_ (verified)
     for (const p of w.state.puts) expect(Object.keys(p).filter((k) => k.startsWith("ENEBULAR_"))).toEqual([]);
     const body = w.state.opened[0];
+    // the pre-handoff key refresh looks back 6 h (fix round 1); the listing default is 30 min
+    const firstStart = Number(new URL(w.f.calls.find((c) => c.url.includes("/logs/filter?"))!.url).searchParams.get("startTime"));
+    expect(Date.now() - firstStart).toBeGreaterThan(KEY_LOOKBACK_MS - 60_000);
     // R11: the ack poll asks logs/filter for [sentAt - 60 s, now]
     const q = w.f.calls.filter((c) => c.url.includes("/logs/filter?")).map((c) => new URL(c.url).searchParams);
     const ackPoll = q.find((p) => Number(p.get("startTime")) === body.sentAt - 60_000);

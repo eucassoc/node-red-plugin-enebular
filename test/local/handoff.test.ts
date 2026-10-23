@@ -15,7 +15,7 @@ let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "enb-")); });
 
 export type World = ReturnType<typeof world>;
-export function world(opts: { env?: Record<string, string>; agentExtra?: Record<string, unknown>; agentShape?: "legacy"; ackMode?: "match" | "never" | "wrong-sentAt"; failPut?: number[]; failLogsWhileCred?: boolean; dir: string }) {
+export function world(opts: { env?: Record<string, string>; agentExtra?: Record<string, unknown>; agentShape?: "legacy"; ackMode?: "match" | "never" | "wrong-sentAt" | "late"; lateAt?: number; failPut?: number[]; failLogsWhileCred?: boolean; dir: string }) {
   const kp = generateKeyPair();
   const state = {
     env: { ...(opts.env ?? {}) } as Record<string, string>,
@@ -23,6 +23,7 @@ export function world(opts: { env?: Record<string, string>; agentExtra?: Record<
     putCount: 0,
     puts: [] as Record<string, string>[],
     opened: [] as any[],
+    lastBody: undefined as any,
     pendingAtPut: [] as any[][],
   };
   const pending = new PendingCleanup(new LocalStore(opts.dir, false));
@@ -48,7 +49,11 @@ export function world(opts: { env?: Record<string, string>; agentExtra?: Record<
       const events: { message: string; timestamp: number }[] = [];
       if (state.pubkey) events.push({ message: `${P}pubkey ${state.pubkey}`, timestamp: 1 });
       const sealed = state.env.NRPE_PLUGIN_CRED;
-      if (sealed && sealed !== "stale" && opts.ackMode !== "never") {
+      if (opts.ackMode === "late") {
+        // the ack line exists on the device but enebular delivers it to the log only from `lateAt` on
+        if (sealed && sealed !== "stale") state.lastBody = JSON.parse(open(kp.privateKey, sealed, fingerprint(kp.publicKey)).toString());
+        if (state.lastBody && clock.t >= (opts.lateAt ?? Infinity)) events.push({ message: `${P}cred-ack ${state.lastBody.flowId} ${state.lastBody.sentAt}`, timestamp: 2 });
+      } else if (sealed && sealed !== "stale" && opts.ackMode !== "never") {
         const body = JSON.parse(open(kp.privateKey, sealed, fingerprint(kp.publicKey)).toString());
         state.opened.push(body);
         const at = opts.ackMode === "wrong-sentAt" ? body.sentAt + 1 : body.sentAt;
@@ -251,6 +256,56 @@ describe("Handoff", () => {
     expect(w.state.puts).toHaveLength(2);
     expect(w.state.puts[1]).not.toHaveProperty("NRPE_PLUGIN_CRED");
     expect(w.sleeps.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(60_000 + 15_000);
+  });
+  describe("late ack recheck (enebular drops log lines around the agent restart)", () => {
+    // clock starts at 1_000_000; the 60 s wait ends between 1_060_000 and 1_075_000
+    const T0 = 1_000_000 + 75_000;
+    const hooksFor = () => {
+      const ev: string[] = [];
+      return { ev, hooks: { onScheduled: () => ev.push("scheduled"), onLate: () => ev.push("late"), onGiveUp: () => ev.push("giveup") } };
+    };
+    it("timeout keeps the result and removes the env as before; an ack appearing by the +5 min read is reported late and recorded", async () => {
+      const w = world({ dir, ackMode: "late", lateAt: T0 + 4 * 60_000 }); // after +2 min, before +5 min
+      await ready(w);
+      w.vault.setShared("F1", { n1: { password: "x" } });
+      const { ev, hooks } = hooksFor();
+      expect(await w.handoff.send("F1", "A1", hooks)).toBe("timeout");
+      expect(w.state.puts[1]).not.toHaveProperty("NRPE_PLUGIN_CRED");
+      expect(ev).toEqual(["scheduled"]);
+      expect(w.handoff.wasHandedOff("F1", "A1")).toBe(false);
+      await w.handoff.idle();
+      expect(ev).toEqual(["scheduled", "late"]);
+      expect(w.handoff.wasHandedOff("F1", "A1")).toBe(true);
+      // the reads covered [sentAt - 60 s, now]
+      const reads = w.f.calls.filter((c) => c.method === "GET" && /logs\/filter\?/.test(c.url));
+      expect(reads.length).toBeGreaterThanOrEqual(3);
+    });
+    it("no ack by +10 min: gives up (final timeout), nothing recorded", async () => {
+      const w = world({ dir, ackMode: "never" });
+      await ready(w);
+      w.vault.setShared("F1", { n1: { password: "x" } });
+      const { ev, hooks } = hooksFor();
+      expect(await w.handoff.send("F1", "A1", hooks)).toBe("timeout");
+      await w.handoff.idle();
+      expect(ev).toEqual(["scheduled", "giveup"]);
+      expect(w.handoff.wasHandedOff("F1", "A1")).toBe(false);
+    });
+    it("a logout stops the rechecks (no log reads after it)", async () => {
+      const w = world({ dir, ackMode: "late", lateAt: T0 + 4 * 60_000 });
+      await ready(w);
+      w.vault.setShared("F1", { n1: { password: "x" } });
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      const h2 = new Handoff(w.session, w.vault, w.keys, { ...w.hopts, sleep: async (ms: number) => { w.clock.t += ms; if (ms >= 120_000) await gate; } });
+      const { ev, hooks } = hooksFor();
+      expect(await h2.send("F1", "A1", hooks)).toBe("timeout");
+      const readsBefore = w.f.calls.filter((c) => /logs\/filter\?/.test(c.url)).length;
+      w.session.logout();
+      release();
+      await h2.idle();
+      expect(ev).toEqual(["scheduled", "giveup"]);
+      expect(w.f.calls.filter((c) => /logs\/filter\?/.test(c.url)).length).toBe(readsBefore);
+    });
   });
   it("an ack for another sentAt does not count", async () => {
     const w = world({ dir, ackMode: "wrong-sentAt" });

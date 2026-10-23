@@ -269,6 +269,39 @@ describe("DeployService", () => {
     expect(job.state).toBe("incomplete");
     expect(job.perAgent.B.cred).toBe("timeout");
   });
+  it("timeout then a late ack: the job shows recheckPending, then acked-late and done; without it the final state stays timeout", async () => {
+    const t = setup(() => deps(dep("deployed")));
+    await t.session.login("a@b.c", "pw");
+    t.session.setProject("P1");
+    const hand = (t.svc as any).handoff;
+    let late: (() => void) | undefined;
+    hand.send = async (_f: string, a: string, h: any) => {
+      if (a === "A") return "acked";
+      h.onScheduled();
+      late = () => h.onLate();
+      return "timeout";
+    };
+    const id = t.svc.start("F1", "V1", ["A", "B"]);
+    const job = await settle(t.svc, id);
+    expect(job.state).toBe("incomplete");
+    expect(job.recheckPending).toBe(true);
+    expect(job.perAgent.B.cred).toBe("timeout");
+    late!(); // the +5 min read found the ack
+    expect(t.svc.job(id)!.perAgent.B.cred).toBe("acked-late");
+    expect(t.svc.job(id)!.state).toBe("done");
+    expect(t.svc.job(id)!.recheckPending).toBe(false);
+
+    const t2 = setup(() => deps(dep("deployed")));
+    await t2.session.login("a@b.c", "pw");
+    t2.session.setProject("P1");
+    let giveUp: (() => void) | undefined;
+    (t2.svc as any).handoff.send = async (_f: string, _a: string, h: any) => { h.onScheduled(); giveUp = () => h.onGiveUp(); return "timeout"; };
+    const j2id = t2.svc.start("F1", "V1", ["A"]);
+    expect((await settle(t2.svc, j2id)).recheckPending).toBe(true);
+    giveUp!();
+    expect(t2.svc.job(j2id)).toMatchObject({ state: "incomplete", recheckPending: false });
+    expect(t2.svc.job(j2id)!.perAgent.A.cred).toBe("timeout");
+  });
   it("a handoff error from enebular shows only method, path and status in the job", async () => {
     const t = setup(() => deps(dep("deployed")));
     await t.session.login("a@b.c", "pw");

@@ -141,6 +141,19 @@ export class AgentKeys {
 }
 
 export type HandoffResult = "acked" | "timeout" | "no-pubkey" | "key-changed";
+/**
+ * enebular's log stream loses lines around an agent restart (every handoff causes one), so an ack that was never seen
+ * may still arrive in the logs later. After a timeout the log is read again at these delays (after the timeout).
+ */
+export const LATE_RECHECK_MS = [2 * 60_000, 5 * 60_000, 10 * 60_000];
+export type LateHooks = {
+  /** A recheck chain was started (called synchronously before send() returns "timeout"). */
+  onScheduled(): void;
+  /** The ack was found in a later read. */
+  onLate(): void;
+  /** The chain ended without finding it (also when stopped by a logout). */
+  onGiveUp(): void;
+};
 /** Per-agent credential state of a deploy job: pending (not started), sending, none (nothing to send), or a HandoffResult. */
 export type HandoffOpts = {
   warn?: Warn;
@@ -177,7 +190,7 @@ export class Handoff {
     this.timeoutMs = opts.timeoutMs ?? 300_000;
     this.pollMs = opts.pollMs ?? 15_000;
     this.now = opts.now ?? Date.now;
-    this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.sleep = opts.sleep ?? ((ms) => new Promise((r) => { const h = setTimeout(r, ms); h.unref?.(); }));
   }
 
   /** True when at least one node has a non-empty credential field for this agent (shared values with its overrides applied). */
@@ -214,7 +227,37 @@ export class Handoff {
     if (this.plain) this.plain.writeJson(HANDED_OFF_FILE, m);
   }
 
-  async send(flowId: string, agentId: string): Promise<HandoffResult> {
+  private readonly background = new Set<Promise<void>>();
+  /** Resolves when every running late-ack recheck has ended (for tests and shutdown). */
+  async idle(): Promise<void> {
+    while (this.background.size) await Promise.all([...this.background]);
+  }
+
+  private async lateRecheck(pid: string, flowId: string, agentId: string, sentAt: number, nonEmpty: boolean, hooks: LateHooks): Promise<void> {
+    let waited = 0;
+    try {
+      for (const at of LATE_RECHECK_MS) {
+        await this.sleep(at - waited);
+        waited = at;
+        const cfg = this.s.config();
+        if (!cfg.email || !cfg.password || cfg.projectId !== pid) return hooks.onGiveUp(); // logged out / another project: stop
+        try {
+          const logs = await getAgentLogs(this.s.client(), pid, agentId, { startTime: sentAt - LOG_SKEW_MS, endTime: this.now() });
+          if (parsePluginLines(logs.events).acks.some((a) => a.flowId === flowId && a.sentAt === sentAt)) {
+            this.markHandedOff(flowId, agentId, nonEmpty);
+            return hooks.onLate();
+          }
+        } catch (e) {
+          this.warn(`late cred-ack recheck for agent ${agentId} failed: ${describeError(e)}`);
+        }
+      }
+      hooks.onGiveUp();
+    } catch {
+      hooks.onGiveUp();
+    }
+  }
+
+  async send(flowId: string, agentId: string, hooks?: LateHooks): Promise<HandoffResult> {
     const pid = this.s.config().projectId;
     if (!pid) throw new Error("no project selected");
     const key = await this.keys.refresh(this.s, agentId, KEY_LOOKBACK_MS);
@@ -246,14 +289,20 @@ export class Handoff {
       }
       throw putErr;
     }
+    let r: "acked" | "timeout";
     try {
-      const r = await this.waitForAck(pid, agentId, flowId, sentAt);
+      r = await this.waitForAck(pid, agentId, flowId, sentAt);
       if (r === "acked") this.markHandedOff(flowId, agentId, nonEmpty);
-      return r;
     } finally {
       await this.removeCred(pid, agentId); // throws if it cannot be removed: never report success then
       this.pending?.remove(rec);
     }
+    if (r === "timeout" && hooks) {
+      hooks.onScheduled();
+      const p = this.lateRecheck(pid, flowId, agentId, sentAt, nonEmpty, hooks).finally(() => this.background.delete(p));
+      this.background.add(p);
+    }
+    return r;
   }
 
   private async waitForAck(pid: string, agentId: string, flowId: string, sentAt: number): Promise<"acked" | "timeout"> {

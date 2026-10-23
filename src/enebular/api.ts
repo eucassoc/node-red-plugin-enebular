@@ -115,6 +115,22 @@ export function putAgentEnv(c: EnebularClient, pid: string, aid: string, env: Re
   return c.request<unknown>('PUT', `${agentBase(pid)}/${encodeURIComponent(aid)}/env-variables`, { envVariables: env });
 }
 
+/**
+ * logs/filter returns agent-internal lines as a JSON envelope (verified):
+ * '{"module":"asset-man","context":"internal","level":"info","message":"Output: [enebular-plugin] install-ok 0.1.0"}'.
+ * Node-RED service lines are plain text. Returns the inner message for an envelope, else the text itself.
+ */
+export function unwrapLogMessage(m: unknown): string {
+  const s = String(m ?? '');
+  if (!s.startsWith('{')) return s;
+  try {
+    const o = JSON.parse(s) as { message?: unknown };
+    return o && typeof o === 'object' && typeof o.message === 'string' ? o.message : s;
+  } catch {
+    return s;
+  }
+}
+
 export type LogWindow = { startTime: number; endTime?: number };
 const LOG_MAX_PAGES = 20;
 
@@ -136,7 +152,7 @@ export async function getAgentLogs(c: EnebularClient, pid: string, aid: string, 
       'GET',
       `${agentBase(pid)}/${encodeURIComponent(aid)}/logs/filter?${q}`,
     );
-    for (const e of res?.events ?? []) out.push({ message: String(e.message ?? ''), timestamp: e.timestamp ?? 0 });
+    for (const e of res?.events ?? []) out.push({ message: unwrapLogMessage(e.message), timestamp: e.timestamp ?? 0 });
     const next = typeof res?.nextToken === 'string' && res.nextToken ? res.nextToken : undefined;
     if (!next || next === token) break;
     token = next;

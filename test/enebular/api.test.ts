@@ -139,6 +139,14 @@ describe('api routes', () => {
     expect(res).toEqual([{ message: 'm', timestamp: 2 }, { message: '', timestamp: 3 }]);
   });
 
+  it('getAgentLogs unwraps the JSON envelope of agent-internal lines (verified shape)', async () => {
+    const env = JSON.stringify({ module: 'asset-man', context: 'internal', level: 'info', message: 'Output: [enebular-plugin] install-ok 0.1.0' });
+    const { client } = setup({ events: [{ message: env, timestamp: 1 }, { message: '23 Oct - [info] plain', timestamp: 2 }, { message: '{not json', timestamp: 3 }, { message: '{"level":"info"}', timestamp: 4 }] });
+    expect((await api.getAgentLogs(client, 'p1', 'a1', { startTime: 0 })).map((l) => l.message)).toEqual([
+      'Output: [enebular-plugin] install-ok 0.1.0', '23 Oct - [info] plain', '{not json', '{"level":"info"}',
+    ]);
+  });
+
   it('getAgentLogs follows nextToken and stops on a missing or repeated token', async () => {
     const pages: Record<string, unknown> = {
       '': { events: [{ message: 'a', timestamp: 1 }], nextToken: 'T1' },

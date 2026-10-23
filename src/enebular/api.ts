@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { EnebularClient } from './client';
+import { stripCredentials } from '../flow/sanitize';
 
 export type Node = Record<string, unknown> & { id: string; type: string };
 export type AgentRef = { id: string; deviceId: string; identifier: string; connectionId: string; title: string };
@@ -37,10 +38,7 @@ export async function getFlow(c: EnebularClient, pid: string, fid: string) {
 
 /** The server stores the request body itself as the flow's sourceCode (verified). Node credentials are never sent. */
 export function putFlowSource(c: EnebularClient, pid: string, fid: string, src: FlowSource) {
-  const flow = src.flow.map((n) => {
-    const { credentials: _credentials, ...rest } = n;
-    return rest as Node;
-  });
+  const flow = stripCredentials(src.flow);
   return c.request<unknown>('PUT', `/projects/${pid}/flows/${fid}/source`, { flow, packages: src.packages, credentialIds: [] });
 }
 

@@ -8,7 +8,7 @@ import { Vault, type Creds } from "../store/vault";
 import { PendingCleanup } from "./cleanup";
 import { DeployService } from "./deploy";
 import { randomBytes } from "node:crypto";
-import { extractFlow, IdCollisionError, mergeForOpen, type Membership } from "../flow/extract";
+import { changeTab, extractFlow, IdCollisionError, mergeForOpen, type Membership } from "../flow/extract";
 import { ConflictError, FlowService, TabsGoneError } from "./flows";
 import { AgentKeys, Handoff } from "./handoff";
 import { InstallService } from "./install";
@@ -418,6 +418,29 @@ export function registerRoutes(RED: RED): void {
       x.vault.forgetFlow(fid);
       return { ok: true, wasOpen };
     });
+  });
+
+  // Adds an editor tab to the open enebular flow, or takes one out (the tab stays in the editor). Only the record of
+  // which tabs are the flow changes here; the sidebar saves to enebular right after (the editor must be deployed).
+  post("/tabs", (req) => {
+    const x = c();
+    const b = body(req);
+    const fid = openFlowId(x);
+    if (b.flowId !== fid) throw new FlowChanged("flow changed");
+    if (typeof b.tabId !== "string" || !/^[A-Za-z0-9_.-]+$/.test(b.tabId)) throw new BadRequest("invalid tabId");
+    if (typeof b.add !== "boolean") throw new BadRequest("add must be true or false");
+    if (!Array.isArray(b.flows)) throw new BadRequest("flows must be an array");
+    const all = (b.flows as unknown[]).filter((n): n is api.Node => isObj(n) && typeof n.id === "string" && typeof n.type === "string");
+    const m = x.flows.membership(fid);
+    if (!m) throw new BadRequest("deploy once before changing tabs");
+    let next: Membership;
+    try {
+      next = changeTab(all, m, b.tabId, b.add);
+    } catch (e) {
+      throw new BadRequest((e as Error).message);
+    }
+    x.flows.setMembership(fid, next);
+    return { ok: true, tabs: next.tabs };
   });
 
   post("/restore-backup", (req) => {

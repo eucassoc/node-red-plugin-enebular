@@ -77,6 +77,8 @@ li.enb-ene-tab > a.red-ui-tab-label::before { content: ""; display: inline-block
     [/^no backup to restore$/, function () { return t("err.noBackup"); }],
     [/^ids in use$/, function () { return t("err.idsInUse"); }],
     [/^the open flow is in another project$/, function () { return t("err.otherProject"); }],
+    [/^cannot remove the last tab$/, function () { return t("err.lastTab"); }],
+    [/^deploy once before changing tabs$/, function () { return t("err.deployOnce"); }],
     [/^the enebular flow's tabs are not in this editor$/, function () { return t("err.tabsGone"); }],
     [/^local admin API timeout$/, function () { return t("err.adminTimeout"); }],
     [/^enebular (\S+) (\S+) timed out after (\d+) ms$/, function (m) { return t("err.timeout", { method: m[1], path: m[2], ms: m[3] }); }],
@@ -471,6 +473,7 @@ li.enb-ene-tab > a.red-ui-tab-label::before { content: ""; display: inline-block
     var sec = section(t("flows.heading"), foc(btn(t("flows.new"), "primary enb-guard", newFlowDialog), "flows-new"), "flows", t("loading.flows"));
     if (st.openFlow) {
       sec.append(el("div", "enb-row").append(badge(t("flows.openBadge"), "good")).append(el("span", "enb-grow", openLabel(st.openFlow))));
+      sec.append(activeTabRow(st.openFlow));
     } else {
       sec.append(el("div", "enb-sub", t("flows.noneOpen")));
     }
@@ -487,6 +490,43 @@ li.enb-ene-tab > a.red-ui-tab-label::before { content: ""; display: inline-block
     }
     sec.append(errRetry("flows", loadFlows));
     root.append(sec);
+  }
+
+  /** The editor's shown tab, if it is a flow tab (not a subflow): { id, label }. */
+  function activeTab() {
+    try {
+      var id = RED.workspaces.active();
+      var ws = id ? RED.nodes.workspace(id) : null;
+      return ws ? { id: id, label: ws.label || id } : null;
+    } catch (e) { return null; }
+  }
+  /** Under the open flow: put the shown tab into the enebular flow, or take it out (the tab stays in the editor). */
+  function activeTabRow(of) {
+    var tab = activeTab();
+    var row = el("div", "enb-row");
+    if (!tab) return row;
+    var tabs = Array.isArray(of.tabs) ? of.tabs : [];
+    var inFlow = tabs.indexOf(tab.id) >= 0;
+    row.append(el("span", "enb-grow enb-sub", t(inFlow ? tk("tabs.inFlow") : tk("tabs.notInFlow"), { tab: tab.label })));
+    if (!inFlow) row.append(foc(btn(t("tabs.add"), "enb-guard", function () { changeTab(tab, true); }), "tab-add"));
+    else if (tabs.length > 1) row.append(foc(btn(t("tabs.remove"), "enb-guard", function () { changeTab(tab, false); }), "tab-remove"));
+    return row;
+  }
+  function changeTab(tab, add) {
+    var st = S.status;
+    if (!st || !st.openFlow) return;
+    // The save right after must send what is deployed: with undeployed changes it would send something else.
+    if (RED.nodes.dirty()) { RED.notify(t("tabs.deployFirst"), "warning"); return; }
+    function go() {
+      var flows = RED.nodes.createCompleteNodeSet({ credentials: false });
+      api("POST", "tabs", { flowId: st.openFlow.id, tabId: tab.id, add: add, flows: flows }).done(function (r) {
+        if (S.status && S.status.openFlow) S.status.openFlow.tabs = r.tabs;
+        markTabs();
+        sendSave({ flowId: st.openFlow.id, flows: flows, packages: collectPackages(flows) });
+      }).fail(function (x) { RED.notify(t("tabs.failed", { error: esc(errMsg(x)) }), "error"); refresh(); });
+    }
+    if (add) { go(); return; }
+    confirmDlg(t("tabs.removeTitle"), t("tabs.removeConfirm", { tab: tab.label, flow: st.openFlow.title }), t("tabs.remove"), go);
   }
 
   function restoreBackup() {
@@ -1134,7 +1174,11 @@ li.enb-ene-tab > a.red-ui-tab-label::before { content: ""; display: inline-block
         }
       } catch (e) { /* ignore */ }
       showOpenedTab();
-      try { RED.events.on("flows:loaded", markTabs); RED.events.on("workspace:change", markTabs); } catch (e) { /* cosmetic */ }
+      try {
+        RED.events.on("flows:loaded", markTabs);
+        // the shown tab decides the add/remove button under the open flow
+        RED.events.on("workspace:change", function () { markTabs(); if (!isBusy()) render(); });
+      } catch (e) { /* cosmetic */ }
       refresh(); // renders at once: a loading line first, then the sections as their requests resolve
     }
   });

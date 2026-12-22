@@ -44,7 +44,9 @@
     "flowChanged": "今開いているフローが別のフローに変わったため、保存しませんでした。",
     "idsInUse": "このエディタに、enebular のフローと同じ ID の別のノードがあります。手元のフローを置き換えないよう、開くのをやめました。",
     "tabsGone": "enebular のフローのタブがこのエディタにありません。",
-    "otherProject": "開いているフローは別のプロジェクトのものです。そのプロジェクトを選んでから操作してください。"
+    "otherProject": "開いているフローは別のプロジェクトのものです。そのプロジェクトを選んでから操作してください。",
+    "lastTab": "enebular のフローの最後のタブは外せません。",
+    "deployOnce": "このフローを一度デプロイして enebular に保存してから、タブを変更してください。"
   },
   "loading": {
     "status": "読み込み中...",
@@ -221,5 +223,15 @@
     "overwriteTitle": "enebular のフローを上書き",
     "overwriteConfirm": "enebular 上のフローを、このエディタの enebular のフローのタブの内容で上書きしますか？他の人の変更は失われます。",
     "unsaved": "enebular に保存されていません：開いたあと、または最後に保存したあとに、enebular 上のフローが他の人によって変更されています。"
+  },
+  "tabs": {
+    "notInFlow": "表示中のタブ「__tab__」は手元のタブです。",
+    "inFlow": "表示中のタブ「__tab__」は enebular のフローのタブです。",
+    "add": "enebular のフローに入れる",
+    "remove": "enebular のフローから外す",
+    "removeTitle": "タブを enebular のフローから外す",
+    "removeConfirm": "タブ「__tab__」を enebular のフロー「__flow__」から外しますか？タブはエディタに残ります。すぐに enebular に保存するので、enebular のフローからはこのタブがなくなります（作成済みのバージョンには残ります）。",
+    "deployFirst": "先に Node-RED でデプロイしてください。タブを入れたり外したりしたあと、デプロイ済みの内容を enebular に保存します。",
+    "failed": "タブを変更できませんでした：__error__"
   }
 }

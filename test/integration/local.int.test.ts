@@ -268,6 +268,26 @@ describe("local role", () => {
     expect((await h.call("GET", "/enebular/status")).json.openFlow.here).toBe(true);
   }, 90_000);
 
+  it("tabs: a local tab is added to the open flow (and saved with it) and taken out again; the last tab stays", async () => {
+    const h = await boot();
+    const mine = [{ id: "u1", type: "tab", label: "Mine" }, { id: "un", type: "inject", z: "u1", x: 1, y: 1, wires: [[]] }];
+    expect((await h.call("POST", "/flows", mine)).status).toBeLessThan(300);
+    expect((await loggedInAndOpened(h)).status).toBe(200);
+    const all = (await h.call("GET", "/flows")).json as any[];
+    expect((await h.call("POST", "/enebular/tabs", { flowId: "OTHER", tabId: "u1", add: true, flows: all })).status).toBe(409);
+    expect((await h.call("POST", "/enebular/tabs", { flowId: "F1", tabId: "un", add: true, flows: all })).json).toEqual({ error: "no such tab in this editor" });
+    const a = await h.call("POST", "/enebular/tabs", { flowId: "F1", tabId: "u1", add: true, flows: all });
+    expect(a.json).toEqual({ ok: true, tabs: ["t1", "u1"] });
+    expect((await h.call("GET", "/enebular/status")).json.openFlow.tabs).toEqual(["t1", "u1"]);
+    expect((await h.call("POST", "/enebular/save", { flowId: "F1", flows: all, packages: {} })).status).toBe(200);
+    expect(h.fake.puts.at(-1).flow.map((n: any) => n.id).sort()).toEqual(["b1", "m1", "t1", "u1", "un"]);
+    const r = await h.call("POST", "/enebular/tabs", { flowId: "F1", tabId: "u1", add: false, flows: all });
+    expect(r.json).toEqual({ ok: true, tabs: ["t1"] });
+    const last = await h.call("POST", "/enebular/tabs", { flowId: "F1", tabId: "t1", add: false, flows: all });
+    expect(last.status).toBe(400);
+    expect(last.json).toEqual({ error: "cannot remove the last tab" });
+  }, 90_000);
+
   it("open is refused (409 'ids in use', nothing written) when another node in the editor has an id of the enebular flow", async () => {
     const h = await boot();
     const clash = [{ id: "u1", type: "tab", label: "Mine" }, { id: "m1", type: "inject", z: "u1", x: 1, y: 1, wires: [[]] }];

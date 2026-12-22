@@ -71,6 +71,22 @@ export function tabsGone(all: Node[], m: Membership): boolean {
   return !m.tabs.some((t) => have.has(t));
 }
 
+/**
+ * Adds an editor tab to the enebular flow, or takes one out. Taking a tab out also drops the flow's tab-less extras
+ * (config nodes, subflows) that only that tab used, so they are no longer sent; the nodes stay in the editor.
+ */
+export function changeTab(all: Node[], m: Membership, tabId: string, add: boolean): Membership {
+  const tab = all.find((n) => String(n.id) === tabId);
+  if (!tab || !isTab(tab)) throw new Error("no such tab in this editor");
+  if (add) return m.tabs.includes(tabId) ? m : { tabs: [...m.tabs, tabId], extras: [...m.extras] };
+  if (!m.tabs.includes(tabId)) return m;
+  const tabs = m.tabs.filter((t) => t !== tabId);
+  if (!tabs.length) throw new Error("cannot remove the last tab");
+  const before = closure(all, [tabId]);
+  const after = closure(all, tabs);
+  return { tabs, extras: m.extras.filter((e) => !before.has(e) || after.has(e)) };
+}
+
 /** Some of the enebular flow's node ids are used by other, different nodes in the editor. */
 export class IdCollisionError extends Error {
   constructor(readonly count: number) {

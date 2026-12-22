@@ -44,7 +44,9 @@
     "flowChanged": "Another flow is open now; nothing was saved.",
     "idsInUse": "This editor has other nodes with the same ids as the enebular flow. Nothing was opened, so that your flows are not replaced.",
     "tabsGone": "The enebular flow's tabs are not in this editor.",
-    "otherProject": "The open flow belongs to another project. Select that project first."
+    "otherProject": "The open flow belongs to another project. Select that project first.",
+    "lastTab": "The last tab of the enebular flow cannot be removed.",
+    "deployOnce": "Deploy this flow once so that it is saved to enebular, then change its tabs."
   },
   "loading": {
     "status": "Loading...",
@@ -221,5 +223,15 @@
     "overwriteTitle": "Overwrite the flow on enebular",
     "overwriteConfirm": "Overwrite the flow on enebular with this editor's tabs of that flow? The other person's changes will be lost.",
     "unsaved": "Not saved to enebular: the flow there was changed by someone else since you opened or last saved it."
+  },
+  "tabs": {
+    "notInFlow": "The shown tab \"__tab__\" is a local tab.",
+    "inFlow": "The shown tab \"__tab__\" is a tab of the enebular flow.",
+    "add": "add to the enebular flow",
+    "remove": "remove from the enebular flow",
+    "removeTitle": "Remove the tab from the enebular flow",
+    "removeConfirm": "Remove the tab \"__tab__\" from the enebular flow \"__flow__\"? The tab stays in the editor. The flow is saved to enebular right away, so the tab is no longer part of the flow there (versions already made keep it).",
+    "deployFirst": "Deploy in Node-RED first. After a tab is added or removed, the deployed flows are saved to enebular.",
+    "failed": "Could not change the tab: __error__"
   }
 }

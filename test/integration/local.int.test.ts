@@ -249,7 +249,7 @@ describe("local role", () => {
     }
     expect(job).toMatchObject({ versionId: "VN", versionCreated: true });
     expect(job.perAgent.A1.deploy).toBe("done");
-    expect(h.fake.puts.some((p) => p.version && /^Node-RED \d{4}-\d\d-\d\d \d\d:\d\d$/.test(p.version.title) && p.version.description === "deployed from Node-RED (node-red-plugin-enebular)")).toBe(true);
+    expect(h.fake.puts.some((p) => p.version && /^Node-RED \d{4}-\d\d-\d\d \d\d:\d\d$/.test(p.version.title) && p.version.description === "deployed from Node-RED (@eucassoc/node-red-plugin-enebular)")).toBe(true);
     expect(h.fake.puts.find((p) => p.deploy).deploy).toEqual({ assetId: "F1", assetVersionId: "VN", targetIds: ["A1"] });
     expect(h.fake.puts.some((p) => p.flow)).toBe(false); // no re-save: enebular already equals the deployed flows
   }, 90_000);

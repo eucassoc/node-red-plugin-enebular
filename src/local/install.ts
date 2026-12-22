@@ -173,7 +173,7 @@ export class InstallService {
 
   private async install(job: InstallJob, pid: string, agentId: string, assetId: string, startedAt: number): Promise<{ ok: boolean; detail?: string }> {
     job.state = "deploying";
-    const version = await createFileVersion(this.s.client(), pid, assetId, `installer ${new Date(startedAt).toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-")}`, "node-red-plugin-enebular installer");
+    const version = await createFileVersion(this.s.client(), pid, assetId, `installer ${new Date(startedAt).toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-")}`, "@eucassoc/node-red-plugin-enebular installer");
     await deployFile(this.s.client(), pid, { assetId, assetVersionId: version.id, targetIds: [agentId] });
 
     job.state = "waiting";

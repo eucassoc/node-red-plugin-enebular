@@ -155,7 +155,7 @@ describe("FlowService.ensureCurrentVersion (deploy-current)", () => {
     await ready(w);
     expect(await w.svc.ensureCurrentVersion("F1", local, {}, creds, NOW)).toEqual({ versionId: "VNEW", created: true });
     expect(posts(w)[0].body).toEqual({ title: "Node-RED 2026-10-23 07:05", description: VERSION_DESCRIPTION });
-    expect(VERSION_DESCRIPTION).toBe("deployed from Node-RED (node-red-plugin-enebular)");
+    expect(VERSION_DESCRIPTION).toBe("deployed from Node-RED (@eucassoc/node-red-plugin-enebular)");
   });
   it("re-saves first when enebular is stale (the last save failed), then makes the version", async () => {
     const w = world({ remote: [{ id: "a", type: "t", z: 0 }], versions: [] });

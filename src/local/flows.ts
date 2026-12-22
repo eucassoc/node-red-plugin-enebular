@@ -8,7 +8,7 @@ import type { SerialQueue } from "../ops/queue";
 import type { Vault, Creds } from "../store/vault";
 import type { Session } from "./session";
 
-export const VERSION_DESCRIPTION = "deployed from Node-RED (node-red-plugin-enebular)";
+export const VERSION_DESCRIPTION = "deployed from Node-RED (@eucassoc/node-red-plugin-enebular)";
 const p2 = (n: number) => String(n).padStart(2, "0");
 /** "Node-RED YYYY-MM-DD HH:mm" in local time (25 characters, within enebular's 30). */
 export function versionTitle(d: Date): string {

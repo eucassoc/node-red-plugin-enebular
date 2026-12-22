@@ -84,6 +84,14 @@ export class FlowService {
     return extractFlow(all, m);
   }
 
+  /** Forgets the flow's baseline and tabs (the flow was deleted on enebular). */
+  forgetFlow(fid: string): void {
+    const { [fid]: _m, ...members } = this.members();
+    const { [fid]: _b, ...bases } = this.baselines();
+    if (this.plain) { this.plain.writeJson(MEMBERS, members); this.plain.writeJson(BASELINES, bases); }
+    else { this.memberMemo = members; this.memo = bases; }
+  }
+
   private pid(): string {
     const p = this.s.config().projectId;
     if (!p) throw new Error("no enebular project selected");

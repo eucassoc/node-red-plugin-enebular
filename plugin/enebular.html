@@ -455,16 +455,17 @@ li.enb-ene-tab > a.red-ui-tab-label::before { content: ""; display: inline-block
 
   function renderFlows() {
     var st = S.status;
-    var sec = section(t("flows.heading"), null, "flows", t("loading.flows"));
+    var sec = section(t("flows.heading"), foc(btn(t("flows.new"), "primary enb-guard", newFlowDialog), "flows-new"), "flows", t("loading.flows"));
     if (st.openFlow) {
-      sec.append(el("div", "enb-row").append(badge(t("common.open"), "good")).append(el("span", "enb-grow", st.openFlow.title)));
+      sec.append(el("div", "enb-row").append(badge(t("flows.openBadge"), "good")).append(el("span", "enb-grow", st.openFlow.title)));
     } else {
       sec.append(el("div", "enb-sub", t("flows.noneOpen")));
     }
     S.flows.forEach(function (f) {
       var row = el("div", "enb-row").append(el("span", "enb-grow", titleOf(f)));
-      if (st.openFlow && st.openFlow.id === f.id) row.append(badge(t("common.open"), "good"));
+      if (st.openFlow && st.openFlow.id === f.id) row.append(badge(t("flows.openBadge"), "good"));
       else row.append(foc(btn(t("common.open"), "enb-guard", function () { openFlow(f); }), "open-" + f.id));
+      row.append(foc(btn(t("flows.delete"), "enb-guard", function () { deleteFlow(f); }), "delete-" + f.id));
       sec.append(row);
     });
     if (st.hasBackup) {
@@ -485,23 +486,86 @@ li.enb-ene-tab > a.red-ui-tab-label::before { content: ""; display: inline-block
     });
   }
 
+  /**
+   * What opening (or creating) a flow will do to the editor, as paragraphs for the confirmation: only one enebular flow
+   * is open at a time, so the open one's tabs are closed (or, for the same flow, refreshed), and the editor reloads.
+   */
+  function openNotes(targetId) {
+    var st = S.status || {};
+    var notes = [];
+    if (st.openFlow && st.openFlow.id === targetId) notes.push(t("flows.reopenNote", { title: st.openFlow.title }));
+    else if (st.openFlow) notes.push(t("flows.closeOpen", { title: st.openFlow.title }));
+    if (RED.nodes.dirty()) notes.push(t("flows.dirtyNote"));
+    return notes;
+  }
+  function paragraphs(list) {
+    var c = el("div");
+    list.forEach(function (m) { c.append(el("p", "", m)); });
+    return c;
+  }
+  /** After "open" or "new" answered: remember what to show once the editor has reloaded, then reload. */
+  function reloadInto(r) {
+    try {
+      if (r && r.warnings && r.warnings.length) sessionStorage.setItem("enebular.warnings", JSON.stringify(r.warnings));
+      if (r && r.tab) sessionStorage.setItem("enebular.showTab", r.tab); // shown after the reload
+    } catch (e) { /* storage unavailable */ }
+    location.reload();
+  }
+
   function openFlow(f) {
     function go() {
       setOverlay(t("loading.opening")); // stays up until the reload below
-      api("POST", "open", { flowId: f.id, title: titleOf(f) }).done(function (r) {
-        try {
-          if (r && r.warnings && r.warnings.length) sessionStorage.setItem("enebular.warnings", JSON.stringify(r.warnings));
-          if (r && r.tab) sessionStorage.setItem("enebular.showTab", r.tab); // shown after the reload
-        } catch (e) { /* storage unavailable */ }
-        setUnsaved(null); // only once the other flow is really open
-        location.reload();
-      }).fail(function (x) { setOverlay(null); RED.notify(t("flows.openFailed", { error: esc(errMsg(x)) }), "error"); });
+      api("POST", "open", { flowId: f.id, title: titleOf(f) }).done(function (r) { setUnsaved(null); reloadInto(r); }) // only once the other flow is really open
+        .fail(function (x) { setOverlay(null); RED.notify(t("flows.openFailed", { error: esc(errMsg(x)) }), "error"); });
     }
-    if (RED.nodes.dirty()) {
-      confirmDlg(t("flows.openTitle"), t("flows.openDirty", { title: titleOf(f) }), t("flows.openAnyway"), go);
-    } else {
-      confirmDlg(t("flows.openTitle"), t("flows.openClean", { title: titleOf(f) }), t("common.open"), go);
-    }
+    var notes = openNotes(f.id);
+    var st = S.status || {};
+    if (!(st.openFlow && st.openFlow.id === f.id)) notes.unshift(t("flows.openClean", { title: titleOf(f) }));
+    dialog(t("flows.openTitle"), paragraphs(notes), [
+      { text: t("common.cancel"), click: function (d) { d.dialog("close"); } },
+      { text: RED.nodes.dirty() ? t("flows.openAnyway") : t("common.open"), click: function (d) { d.dialog("close"); go(); } }
+    ]);
+  }
+
+  /** Deletes a flow on enebular after a confirmation. An open flow's tabs stay in the editor (unbound). */
+  function deleteFlow(f) {
+    var st = S.status || {};
+    var notes = [t("flows.deleteConfirm", { title: titleOf(f) })];
+    if (st.openFlow && st.openFlow.id === f.id) notes.push(t("flows.deleteOpenNote"));
+    dialog(t("flows.deleteTitle"), paragraphs(notes), [
+      { text: t("common.cancel"), click: function (d) { d.dialog("close"); } },
+      { text: t("flows.deleteButton"), guard: true, click: function (d) {
+        d.dialog("close");
+        withOverlay(t("loading.deleting"), function () {
+          return api("POST", "flows/" + encodeURIComponent(f.id) + "/delete", {}).done(function (r) {
+            if (r && r.wasOpen) setUnsaved(null);
+            RED.notify(esc(t("flows.deleted", { title: titleOf(f) })), { type: "success", timeout: 2500 });
+          }).fail(function (x) { RED.notify(t("flows.deleteFailed", { error: esc(errMsg(x)) }), "error"); });
+        }, refresh);
+      } }
+    ]);
+  }
+
+  /** "new": an empty flow on enebular, opened in a new tab. The name is asked for, with a dated default. */
+  function newFlowDialog() {
+    var d0 = new Date();
+    var p2 = function (n) { return (n < 10 ? "0" : "") + n; };
+    var name = el("input").attr({ type: "text", placeholder: t("flows.namePlaceholder") })
+      .val("Node-RED " + d0.getFullYear() + "-" + p2(d0.getMonth() + 1) + "-" + p2(d0.getDate()) + " " + p2(d0.getHours()) + ":" + p2(d0.getMinutes()));
+    var msg = el("div");
+    var c = el("div").append(el("div", "enb-row").append(name)).append(msg).append(paragraphs([t("flows.newNote")].concat(openNotes(null))));
+    dialog(t("flows.newTitle"), c, [
+      { text: t("common.cancel"), click: function (d) { d.dialog("close"); } },
+      { text: t("common.create"), guard: true, click: function (d) {
+        msg.empty();
+        var title = String(name.val() || "").trim();
+        if (!title) { msg.append(errLine(t("err.titleRequired"))); return; }
+        d.dialog("close");
+        setOverlay(t("loading.creating")); // stays up until the reload
+        api("POST", "flows", { title: title }).done(function (r) { setUnsaved(null); reloadInto(r); })
+          .fail(function (x) { setOverlay(null); RED.notify(t("flows.newFailed", { error: esc(errMsg(x)) }), "error"); refresh(); });
+      } }
+    ]);
   }
 
   function renderVersions() {

@@ -67,7 +67,10 @@ cd ~/.node-red && npm install /path/to/eucassoc-node-red-plugin-enebular-0.1.0.t
 1. サイドバーの「enebular」タブでメールアドレスとパスワードを入れて「log in」し、プロジェクトを選ぶ。
 2. フロー一覧から「open」。enebular のフローは**新しいタブとして追加**され、手元のフロー（とそのクレデンシャル）はそのまま残ります。追加したタブが前面に出ます。開いているフローのタブには、タブ名の前に enebular のロゴが付きます（表示だけで、タブ名は変えないので enebular には保存されません）。
    - どのタブ・設定ノードがその enebular のフローかを `.enebular/flow-tabs.json`（ID だけ）に記録します。enebular に保存するとき・バージョンを作るとき・配信するときは、**そのタブと、タブ内のノードが使う設定ノード・サブフロー**だけを送り、手元の他のタブは送りません。タブ内で新しく追加した設定ノードも含まれます。新しく作ったタブは含まれません（enebular のフローに足したいノードは、そのタブの中に置いてください）。
-   - 同じフローをもう一度「open」すると（競合のときの「enebularの内容を開き直す」も同じ）、そのフローのタブだけを enebular の内容で置き換えます。手元のフローが使っている設定ノードは残します。
+   - enebular のフローは一度に1つだけ開きます。別の enebular のフローを開くと、今開いているフローのタブは閉じます（enebular に保存していない変更は失われます。開く前の確認で知らせます）。同じフローをもう一度「open」すると（競合のときの「enebularの内容を開き直す」も同じ）、そのフローのタブだけを enebular の内容で置き換えます。どちらの場合も、手元のフローと、それが使っている設定ノードは残します。
+   - 開いているフローは、フロー一覧で「開いています」と表示します。
+   - 「フロー」の見出しの右の「new」で、enebular に空のフローを作り（名前を聞きます。初期値は「Node-RED 日時」）、そのフロー名の空のタブで開きます。開いていた enebular のフローのタブは、別のフローを開くときと同じく閉じます。
+   - フロー一覧の各行の「delete」で、enebular 上のフローを削除します（確認あり。enebular 上のフローとそのバージョンは元に戻せません）。開いているフローを削除したときは、そのタブはエディタにふつうのタブとして残し、結び付きを外します。このプラグインがそのフローのために手元に持っていたもの（タブの記録、目印、クレデンシャル、デバイス固有の値）は消します。
    - 手元に、enebular のフローと同じ ID の**別の**ノードがあるときは、手元のフローを置き換えないよう、何もせずに 409 `ids in use` で止めます（まったく同じノードなら共有します）。
    - タブを持たない enebular のフロー（空のフローなど）は、フロー名の新しいタブを作ってそこに置きます。
    - enebular のフローのタブをすべて削除してデプロイすると、enebular には保存せず、結び付きを外します。
@@ -176,7 +179,10 @@ The sidebar follows the Node-RED editor language (User Settings -> Language): En
 1. In the "enebular" sidebar tab, "log in" with your email and password, then pick a project.
 2. "open" a flow. The enebular flow is **added as new tab(s)**; your local flows (and their credentials) stay as they are, and the added tab is brought to the front. The open flow's tabs show the enebular logo before their name (display only: the tab name is not changed, so nothing extra is saved to enebular).
    - Which tabs and config nodes are that enebular flow is recorded in `.enebular/flow-tabs.json` (ids only). Saving to enebular, creating a version and deploying send **only those tabs and the config nodes and subflows their nodes use**; your other tabs are never sent. A config node you add while editing the tab is included; a new tab is not (put nodes meant for the enebular flow on its tab).
-   - Opening the same flow again (also "reopen from enebular" after a conflict) replaces only that flow's tabs with the content on enebular. Config nodes your own flows still use are kept.
+   - One enebular flow is open at a time. Opening another enebular flow closes the open flow's tabs (changes not saved to enebular are lost; the confirmation before opening says so). Opening the same flow again (also "reopen from enebular" after a conflict) replaces only that flow's tabs with the content on enebular. Either way, your own flows and the config nodes they use stay.
+   - The flow list marks the open flow as "open now".
+   - "new" at the right of the "Flows" heading creates an empty flow on enebular (it asks for a name; the default is "Node-RED" and the date and time) and opens it as an empty tab named after the flow. The tabs of the enebular flow that was open are closed, as when opening another flow.
+   - "delete" on a row of the flow list deletes that flow on enebular (with a confirmation; the flow and its versions on enebular cannot be restored). If it is the open flow, its tabs stay in the editor as ordinary tabs and the editor is unbound from it. What this plugin kept locally for the flow (its tabs record, fingerprint, credentials and device values) is removed.
    - If the editor has a **different** node with the same id as a node of the enebular flow, nothing is changed and the route answers 409 `ids in use`, so that your flows are not replaced (an identical node is shared).
    - An enebular flow without a tab (an empty flow, for example) is placed on a new tab named after the flow.
    - If you delete every tab of the enebular flow and deploy, nothing is saved to enebular and the editor is unbound from that flow.

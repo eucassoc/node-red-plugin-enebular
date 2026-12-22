@@ -72,6 +72,12 @@ export class LocalStore {
     chmodSync(p, 0o600);
   }
 
+  /** Removes a file (nothing if it is missing). */
+  remove(rel: string): void {
+    const p = this.path(rel);
+    if (existsSync(p)) unlinkSync(p);
+  }
+
   /** Names of entries in a directory (empty if missing). */
   list(rel: string): string[] {
     const p = this.path(rel);

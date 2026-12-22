@@ -82,9 +82,10 @@ export class IdCollisionError extends Error {
 const same = (a: Node, b: Node) => isDeepStrictEqual(stripCredentials([a])[0], stripCredentials([b])[0]);
 
 /**
- * The editor's flows after opening `incoming` as tab(s) of its own. Nothing of the user's is removed:
- * - `prev` (the membership this flow had here before, if it was opened here earlier): its nodes are replaced by
- *   `incoming`, except config nodes and subflows that the user's own flows still use;
+ * The editor's flows after opening `incoming` as tab(s) of its own. Only one enebular flow is open at a time, and nothing
+ * of the user's own is removed:
+ * - `remove`: the memberships to take out first: the open enebular flow (when another one is opened) and this flow's
+ *   own earlier copy (when it is opened again). Config nodes and subflows that the user's own flows still use stay;
  * - `legacy`: an editor from 0.1.1, where the whole editor was this flow: nodes with the same ids are replaced, the
  *   rest stays;
  * - a node of `incoming` whose id the editor already uses for an identical node is shared (kept once); for a
@@ -95,12 +96,12 @@ const same = (a: Node, b: Node) => isDeepStrictEqual(stripCredentials([a])[0], s
 export function mergeForOpen(
   local: Node[],
   incoming: Node[],
-  o: { prev?: Membership; legacy?: boolean; label: string; newId: () => string },
+  o: { remove?: Membership[]; legacy?: boolean; label: string; newId: () => string },
 ): { flows: Node[]; membership: Membership; added: Node[] } {
   const inIds = new Set(incoming.map((n) => String(n.id)));
   let mine = new Set<string>();
-  if (o.prev) mine = closure(local, [...o.prev.tabs, ...o.prev.extras]);
-  else if (o.legacy) mine = new Set(local.filter((n) => inIds.has(String(n.id))).map((n) => String(n.id)));
+  for (const m of o.remove ?? []) for (const id of closure(local, [...m.tabs, ...m.extras])) mine.add(id);
+  if (o.legacy) for (const n of local) if (inIds.has(String(n.id))) mine.add(String(n.id));
   // Config nodes and subflows of the old copy that the user's own nodes use stay (unless the new copy brings them).
   if (mine.size) {
     const others = local.filter((n) => !mine.has(String(n.id))).map((n) => String(n.id));

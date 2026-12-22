@@ -34,7 +34,7 @@ describe("mergeForOpen", () => {
     // The user's node started using the enebular broker; the enebular flow was then changed on enebular.
     const local = [...USER.map((x) => (x.id === "un" ? { ...x, broker: "eb" } : x)), ...ENE, { id: "en2", type: "debug", z: "et" }];
     const remote = [ENE[0], { ...ENE[1], broker: "cloud2" }, ENE[4]];
-    const r = mergeForOpen(local, remote, { prev: membershipOf(ENE), label: "x", newId });
+    const r = mergeForOpen(local, remote, { remove: [membershipOf(ENE)], label: "x", newId });
     // en2 (local only) and eg, eu are gone; eb is replaced by enebular's version; the user's nodes are untouched
     expect(ids(r.flows).sort()).toEqual([...ids(USER), "et", "eb", "en"].sort());
     expect(r.flows.find((x) => x.id === "eb")!.broker).toBe("cloud2");
@@ -43,9 +43,16 @@ describe("mergeForOpen", () => {
   it("keeps a removed config node when only the user's flows still use it", () => {
     const local = [...USER.map((x) => (x.id === "un" ? { ...x, broker: "eb" } : x)), ...ENE];
     const remote = [ENE[0], { id: "en", type: "debug", z: "et" }]; // enebular no longer has eb
-    const r = mergeForOpen(local, remote, { prev: membershipOf(ENE), label: "x", newId });
+    const r = mergeForOpen(local, remote, { remove: [membershipOf(ENE)], label: "x", newId });
     expect(ids(r.flows)).toContain("eb");
     expect(ids(r.flows)).not.toContain("eu");
+  });
+
+  it("opening another enebular flow removes the open one's tabs, never the user's", () => {
+    const local = [...USER, ...ENE];
+    const other = [{ id: "ot", type: "tab", label: "other" }, { id: "on", type: "debug", z: "ot" }];
+    const r = mergeForOpen(local, other, { remove: [membershipOf(ENE)], label: "x", newId });
+    expect(ids(r.flows)).toEqual([...ids(USER), "ot", "on"]);
   });
 
   it("shares an identical node and refuses a different node with the same id", () => {

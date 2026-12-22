@@ -8,7 +8,7 @@ import { Vault, type Creds } from "../store/vault";
 import { PendingCleanup } from "./cleanup";
 import { DeployService } from "./deploy";
 import { randomBytes } from "node:crypto";
-import { extractFlow, IdCollisionError, mergeForOpen } from "../flow/extract";
+import { extractFlow, IdCollisionError, mergeForOpen, type Membership } from "../flow/extract";
 import { ConflictError, FlowService, TabsGoneError } from "./flows";
 import { AgentKeys, Handoff } from "./handoff";
 import { InstallService } from "./install";
@@ -284,22 +284,54 @@ export function registerRoutes(RED: RED): void {
     return api.listFlows(x.session.client(), pid);
   });
 
-  // Opens an enebular flow as tab(s) of its own next to the user's flows: nothing of the user's is replaced. Opening a
-  // flow that is already here refreshes its tabs from enebular. The editor's flows are backed up first all the same.
+  /**
+   * Puts an enebular flow into the editor as tab(s) of its own, next to the user's flows. Only one enebular flow is open
+   * at a time: the tabs of the open one (another flow) are taken out, and so are this flow's own tabs when it is opened
+   * again (they are refreshed from enebular). The user's own flows stay. The editor's flows are backed up first all the
+   * same. `create` makes the enebular flow (empty) once the editor's flows have been read and checked; it returns its id.
+   */
+  async function putIntoEditor(
+    x: Ctx,
+    authz: string | undefined,
+    t: { flowId?: string; title: string; flows: api.Node[]; create?: () => Promise<string> },
+  ): Promise<{ flowId: string; tab: string | null }> {
+    const base = adminBase(RED);
+    const cur = await adminCall(base, "flows", "GET", authz, { "Node-RED-API-Version": "v1" });
+    if (cur.status !== 200) throw new Error(`could not read current flows (HTTP ${cur.status})`);
+    const local = JSON.parse(cur.text) as api.Node[];
+    if (!Array.isArray(local)) throw new Error("could not read current flows");
+    const openId = x.session.config().openFlowId;
+    const remove: Membership[] = [];
+    const own = t.flowId ? x.flows.membership(t.flowId) : undefined;
+    if (own) remove.push(own);
+    const other = openId && openId !== t.flowId ? x.flows.membership(openId) : undefined;
+    if (other) remove.push(other);
+    // refused (nothing written) when the flow's node ids are taken by other nodes
+    const merged = mergeForOpen(local, t.flows, {
+      remove,
+      legacy: !own && !!t.flowId && openId === t.flowId,
+      label: t.title,
+      newId: () => randomBytes(8).toString("hex"),
+    });
+    const flowId = t.flowId ?? (await t.create!());
+    x.plain.writeJson(`${BACKUPS}/${new Date().toISOString().replace(/:/g, "-")}.json`, local);
+    // only the flows that changed are restarted
+    const r = await adminCall(base, "flows", "POST", authz, { "Node-RED-Deployment-Type": "flows", "Node-RED-API-Version": "v1" }, JSON.stringify(merged.flows));
+    if (r.status < 200 || r.status >= 300) throw new Error(`could not apply flows (HTTP ${r.status})`);
+    x.session.setOpenFlow(flowId, t.title);
+    x.flows.setMembership(flowId, merged.membership);
+    x.flows.setBaseline(flowId, t.flows);
+    return { flowId, tab: merged.membership.tabs[0] ?? null };
+  }
+
   post("/open", (req) => {
     const x = en();
     const b = body(req);
     const flowId = id(b.flowId, "flowId");
     const authz = req.headers.authorization;
-    const base = adminBase(RED);
     return x.queue.run(async () => {
-      // (1) fetch the enebular flow first, so a failure leaves no backup behind
+      // fetch the enebular flow first, so a failure leaves no backup behind
       const { flows, warnings } = await x.flows.openPayload(flowId);
-      // (2) read and back up the current flows
-      const cur = await adminCall(base, "flows", "GET", authz, { "Node-RED-API-Version": "v1" });
-      if (cur.status !== 200) throw new Error(`could not read current flows (HTTP ${cur.status})`);
-      const local = JSON.parse(cur.text) as api.Node[];
-      if (!Array.isArray(local)) throw new Error("could not read current flows");
       let title = typeof b.title === "string" && b.title ? b.title : "";
       if (!title) {
         try {
@@ -310,23 +342,41 @@ export function registerRoutes(RED: RED): void {
           title = String(hit?.title ?? hit?.name ?? "");
         } catch { /* title is cosmetic */ }
       }
-      // (3) add the flow as its own tab(s); refused (nothing written) when its node ids are taken by other nodes
-      const prev = x.flows.membership(flowId);
-      const merged = mergeForOpen(local, flows, {
-        prev,
-        legacy: !prev && x.session.config().openFlowId === flowId,
-        label: title || flowId,
-        newId: () => randomBytes(8).toString("hex"),
-      });
-      x.plain.writeJson(`${BACKUPS}/${new Date().toISOString().replace(/:/g, "-")}.json`, local);
-      // (4) deploy: only the flows that changed are restarted
-      const r = await adminCall(base, "flows", "POST", authz, { "Node-RED-Deployment-Type": "flows", "Node-RED-API-Version": "v1" }, JSON.stringify(merged.flows));
-      if (r.status < 200 || r.status >= 300) throw new Error(`could not apply flows (HTTP ${r.status})`);
-      // (5)
-      x.session.setOpenFlow(flowId, title || flowId);
-      x.flows.setMembership(flowId, merged.membership);
-      x.flows.setBaseline(flowId, flows);
-      return { warnings, tab: merged.membership.tabs[0] ?? null };
+      const r = await putIntoEditor(x, authz, { flowId, title: title || flowId, flows });
+      return { warnings, tab: r.tab };
+    });
+  });
+
+  // Creates an empty flow on enebular and opens it as a new, empty tab (closing the open enebular flow's tabs).
+  post("/flows", (req) => {
+    const x = en();
+    const b = body(req);
+    const title = str(typeof b.title === "string" ? b.title.trim() : b.title, "title");
+    const pid = x.session.config().projectId;
+    if (!pid) throw new BadRequest("no enebular project selected");
+    const authz = req.headers.authorization;
+    return x.queue.run(async () => {
+      const r = await putIntoEditor(x, authz, { title, flows: [], create: async () => (await api.createFlow(x.session.client(), pid, title)).id });
+      return { flowId: r.flowId, tab: r.tab };
+    });
+  });
+
+  // Deletes a flow on enebular (cannot be undone there). If it is the open flow, its tabs stay in the editor as ordinary
+  // tabs (the user's work is not removed) and the editor is unbound from it. What this plugin kept for the flow (its
+  // tabs record, baseline, shared credentials and device values) is dropped.
+  post("/flows/:fid/delete", (req) => {
+    jsonOnly(req);
+    const x = en();
+    const fid = id(req.params.fid, "flowId");
+    const pid = x.session.config().projectId;
+    if (!pid) throw new BadRequest("no enebular project selected");
+    return x.queue.run(async () => {
+      await api.deleteFlow(x.session.client(), pid, fid);
+      const wasOpen = x.session.config().openFlowId === fid;
+      if (wasOpen) x.session.clearOpenFlow();
+      x.flows.forgetFlow(fid);
+      x.vault.forgetFlow(fid);
+      return { ok: true, wasOpen };
     });
   });
 

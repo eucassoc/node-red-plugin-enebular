@@ -36,6 +36,22 @@ export async function getFlow(c: EnebularClient, pid: string, fid: string) {
   };
 }
 
+/**
+ * Creates an empty flow in the project: POST /projects/:pid/flows {title, description, projectId} returns { id, ... }
+ * (the call scripts/probe.ts makes; checked against production enebular on 2026-10-23, docs/e2e-results.md 3.1).
+ */
+export async function createFlow(c: EnebularClient, pid: string, title: string, description = ''): Promise<{ id: string }> {
+  const r = await c.request<Record<string, unknown>>('POST', `/projects/${encodeURIComponent(pid)}/flows`, { title, description, projectId: pid });
+  const id = r?.id ?? (r?.assetItem as { id?: unknown })?.id ?? (r?.item as { id?: unknown })?.id;
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id)) throw new Error('flow created but no id in response');
+  return { id };
+}
+
+/** Deletes a flow and its versions: DELETE /projects/:pid/flows/:fid (the call scripts/probe.ts makes to clean up). */
+export function deleteFlow(c: EnebularClient, pid: string, fid: string) {
+  return c.request<unknown>('DELETE', `/projects/${encodeURIComponent(pid)}/flows/${encodeURIComponent(fid)}`);
+}
+
 /** The server stores the request body itself as the flow's sourceCode (verified). Node credentials are never sent. */
 export function putFlowSource(c: EnebularClient, pid: string, fid: string, src: FlowSource) {
   const flow = stripCredentials(src.flow);

@@ -55,7 +55,9 @@
     "projects": "Loading projects...",
     "flows": "Loading flows...",
     "agents": "Loading execution environments...",
-    "versions": "Loading versions..."
+    "versions": "Loading versions...",
+    "creating": "Creating the flow...",
+    "deleting": "Deleting the flow..."
   },
   "account": {
     "heading": "Account",
@@ -84,10 +86,25 @@
     "restoreButton": "restore",
     "restoreFailed": "Could not restore the backup: __error__",
     "openTitle": "Open flow",
-    "openDirty": "This editor has undeployed changes. Opening \"__title__\" reloads the editor and the undeployed changes are lost. Continue?",
-    "openClean": "Open \"__title__\" in a new tab? Your flows stay as they are. If this flow is already in the editor, its tabs are replaced with the content on enebular.",
+    "openClean": "Open \"__title__\" in a new tab? Your flows stay as they are.",
     "openAnyway": "open anyway",
-    "openFailed": "Could not open flow: __error__"
+    "openFailed": "Could not open flow: __error__",
+    "new": "new",
+    "newTitle": "Create a flow",
+    "namePlaceholder": "flow name",
+    "newNote": "An empty flow is created on enebular and opened in a new tab.",
+    "newFailed": "Could not create the flow: __error__",
+    "openBadge": "open now",
+    "closeOpen": "The tabs of the open enebular flow \"__title__\" are closed. Changes not saved to enebular are lost (your own flows stay as they are).",
+    "reopenNote": "The tabs of \"__title__\" are replaced with the content on enebular. Changes not saved to enebular are lost.",
+    "dirtyNote": "This editor has undeployed changes. The editor reloads, so the undeployed changes are lost.",
+    "delete": "delete",
+    "deleteTitle": "Delete flow",
+    "deleteConfirm": "Delete the flow \"__title__\" on enebular? The flow and its versions on enebular cannot be restored.",
+    "deleteOpenNote": "This flow is open in the editor. Its tabs stay in the editor as ordinary tabs, and the editor is no longer bound to it.",
+    "deleteButton": "delete",
+    "deleted": "Deleted the flow \"__title__\" on enebular",
+    "deleteFailed": "Could not delete the flow: __error__"
   },
   "versions": {
     "heading": "Versions",

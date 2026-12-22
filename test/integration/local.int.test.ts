@@ -39,6 +39,8 @@ async function fakeEnebular(): Promise<Fake> {
         return send(200, { assetItem: { sourceCode: { flow: remote, packages: {}, credentialIds: [] } } });
       }
       if (req.method === "GET" && u === "/projects/P1/flows") return send(200, [{ id: "F1", title: "Demo" }]);
+      if (req.method === "DELETE" && u === "/projects/P1/flows/F1") return send(200, {});
+      if (req.method === "POST" && u === "/projects/P1/flows") { puts.push({ createFlow: JSON.parse(b) }); return send(200, { id: "F2", title: JSON.parse(b).title }); }
       if (req.method === "GET" && u === "/projects/P1/execution-environment/agent") return send(200, [{ id: "A1", title: "one" }, { id: "A2", title: "two" }]);
       if (req.method === "GET" && u.startsWith("/projects/P1/execution-environment/agent/A1/logs/filter?startTime=")) return send(200, { events: [{ message: `[enebular-plugin] pubkey ${AGENT_KEY}`, timestamp: Date.now() }] });
       if (req.method === "GET" && u.startsWith("/projects/P1/execution-environment/agent/A2/logs/filter?")) return send(500, {});
@@ -211,6 +213,40 @@ describe("local role", () => {
     expect(s.json).toEqual({ ok: true, unlinked: true });
     expect(h.fake.puts.length).toBe(puts);
     expect((await h.call("GET", "/enebular/status")).json.openFlow).toBeNull();
+  }, 90_000);
+
+  it("new creates an empty flow on enebular and opens it in a new tab, closing the open enebular flow's tabs only", async () => {
+    const h = await boot();
+    const mine = [{ id: "u1", type: "tab", label: "Mine" }, { id: "un", type: "inject", z: "u1", x: 1, y: 1, wires: [[]] }];
+    expect((await h.call("POST", "/flows", mine)).status).toBeLessThan(300);
+    expect((await loggedInAndOpened(h)).status).toBe(200);
+    expect((await h.call("POST", "/enebular/flows", { title: "  " })).status).toBe(400);
+    const r = await h.call("POST", "/enebular/flows", { title: "Fresh" });
+    expect(r.status).toBe(200);
+    expect(r.json.flowId).toBe("F2");
+    expect(h.fake.puts.find((p) => p.createFlow).createFlow).toEqual({ title: "Fresh", description: "", projectId: "P1" });
+    const after = (await h.call("GET", "/flows")).json as any[];
+    // F1's tab and nodes are gone; the user's flows stay; a new empty tab named after the flow is added
+    expect(after.map((n) => n.id)).toEqual(["u1", "un", r.json.tab]);
+    expect(after[2]).toMatchObject({ type: "tab", label: "Fresh" });
+    expect((await h.call("GET", "/enebular/status")).json.openFlow).toEqual({ id: "F2", title: "Fresh", tabs: [r.json.tab] });
+    expect(readdirSync(join(h.userDir, ".enebular", "backups")).length).toBe(2);
+  }, 90_000);
+
+  it("delete removes the flow on enebular; the open flow's tabs stay in the editor unbound, and what was kept for it is dropped", async () => {
+    const h = await boot();
+    expect((await loggedInAndOpened(h)).status).toBe(200);
+    expect(await h.rawPost("/enebular/flows/F1/delete")).toBe(415);
+    expect((await h.call("POST", "/enebular/flows/..%2Fx/delete", {})).status).toBe(400);
+    const r = await h.call("POST", "/enebular/flows/F1/delete", {});
+    expect(r.status).toBe(200);
+    expect(r.json).toEqual({ ok: true, wasOpen: true });
+    expect(h.fake.reqs).toContain("DELETE /projects/P1/flows/F1");
+    expect(((await h.call("GET", "/flows")).json as any[]).map((n) => n.id).sort()).toEqual(["b1", "m1", "t1"]);
+    expect((await h.call("GET", "/enebular/status")).json.openFlow).toBeNull();
+    expect(new Vault(new LocalStore(h.userDir, SECRET)).getShared("F1")).toEqual({});
+    expect(existsSync(join(h.userDir, ".enebular", "credentials", "F1.json"))).toBe(false);
+    expect(JSON.parse(readFileSync(join(h.userDir, ".enebular", "flow-tabs.json"), "utf8"))).toEqual({});
   }, 90_000);
 
   it("open is refused (409 'ids in use', nothing written) when another node in the editor has an id of the enebular flow", async () => {

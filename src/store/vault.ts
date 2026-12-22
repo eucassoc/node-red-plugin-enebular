@@ -39,6 +39,12 @@ export class Vault {
       .map((f) => f.slice(0, -5))
       .filter((a) => ID.test(a));
   }
+  /** Drops everything kept for a flow (shared creds and every device's values): used when the flow is deleted on enebular. */
+  forgetFlow(flowId: string): void {
+    const f = id("flowId", flowId);
+    for (const a of this.listOverrides(f)) this.store.remove(`credentials/${f}/agents/${a}.json`);
+    this.store.remove(`credentials/${f}.json`);
+  }
   /** Shared creds with per-field overrides; an empty-string override means "no override". */
   resolveFor(flowId: string, agentId: string): Creds {
     const out: Creds = {};

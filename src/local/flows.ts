@@ -3,6 +3,7 @@ import type { Node } from "../enebular/api";
 import { describeError } from "../enebular/client";
 import { isDeepStrictEqual } from "node:util";
 import { flowHash, sameFlow } from "../flow/sanitize";
+import { extractFlow, membershipOf, tabsGone, type Membership } from "../flow/extract";
 import type { LocalStore } from "../store/files";
 import type { SerialQueue } from "../ops/queue";
 import type { Vault, Creds } from "../store/vault";
@@ -23,6 +24,16 @@ export class ConflictError extends Error {
   }
 }
 const BASELINES = "baselines.json";
+/** flowId -> the flow's tabs and tab-less nodes in this editor (see Membership; ids only, no secrets). */
+const MEMBERS = "flow-tabs.json";
+
+/** The open enebular flow's tabs were all deleted from the editor: there is nothing of it left to save. */
+export class TabsGoneError extends Error {
+  constructor() {
+    super("the enebular flow's tabs are not in this editor");
+    this.name = "TabsGoneError";
+  }
+}
 
 export class FlowService {
   constructor(
@@ -48,6 +59,31 @@ export class FlowService {
     if (this.plain) this.plain.writeJson(BASELINES, b); else this.memo = b;
   }
 
+  private memberMemo: Record<string, Membership> = {};
+  private members(): Record<string, Membership> {
+    return this.plain ? (this.plain.readJson<Record<string, Membership>>(MEMBERS) ?? {}) : this.memberMemo;
+  }
+  /** Which tabs of the editor are this enebular flow, as recorded when it was opened or last saved here. */
+  membership(fid: string): Membership | undefined {
+    const m = this.members();
+    return Object.prototype.hasOwnProperty.call(m, fid) ? m[fid] : undefined;
+  }
+  setMembership(fid: string, m: Membership): void {
+    const all = { ...this.members(), [fid]: { tabs: [...m.tabs], extras: [...m.extras] } };
+    if (this.plain) this.plain.writeJson(MEMBERS, all); else this.memberMemo = all;
+  }
+  /**
+   * The part of the editor's flows (`all`) that is the enebular flow `fid`. Without a record (an editor opened by 0.1.1,
+   * where the whole editor was the flow) the tabs enebular has for it are used, or, if it has none, the whole editor.
+   */
+  pick(fid: string, all: Node[], remote: Node[]): Node[] {
+    const rec = this.membership(fid);
+    const m = rec ?? (remote.some((n) => n.type === "tab") ? membershipOf(remote) : undefined);
+    if (!m) return all;
+    if (tabsGone(all, m)) throw new TabsGoneError();
+    return extractFlow(all, m);
+  }
+
   private pid(): string {
     const p = this.s.config().projectId;
     if (!p) throw new Error("no enebular project selected");
@@ -62,14 +98,19 @@ export class FlowService {
     return { flows, warnings };
   }
 
+  /** Saves the enebular flow's part of the editor's flows (`all`); the user's other flows are never sent. */
   save(
     fid: string,
-    flows: Node[],
+    all: Node[],
     packages: Record<string, string>,
     credsOf: (id: string) => Record<string, unknown> | undefined,
     force = false,
   ): Promise<void> {
-    return this.q.run(() => this.saveNow(fid, flows, packages, credsOf, force));
+    return this.q.run(async () => {
+      const remote = await api.getFlow(this.s.client(), this.pid(), fid);
+      const flows = this.pick(fid, all, remote.flow);
+      await this.saveNow(fid, flows, packages, credsOf, force, remote);
+    });
   }
 
   /** The save itself, for callers already running inside the queue. */
@@ -97,6 +138,7 @@ export class FlowService {
     // Ordering: remote PUT first, then local creds, so a failed PUT leaves the vault untouched.
     await api.putFlowSource(this.s.client(), this.pid(), fid, { flow: flows, packages });
     this.setBaseline(fid, flows);
+    this.setMembership(fid, membershipOf(flows));
     this.syncCreds(fid, flows, credsOf);
   }
   private syncCreds(fid: string, flows: Node[], credsOf: (id: string) => Record<string, unknown> | undefined): void {
@@ -116,7 +158,8 @@ export class FlowService {
    */
   async ensureCurrentVersion(
     fid: string,
-    local: Node[],
+    /** The flows deployed in this Node-RED (the whole editor: the enebular flow's part is picked out here). */
+    all: Node[],
     /** The editor's packages; undefined = not provided (a packages difference then never triggers a re-save). */
     packages: Record<string, string> | undefined,
     credsOf: (id: string) => Record<string, unknown> | undefined,
@@ -128,6 +171,7 @@ export class FlowService {
     // The version list is read first (all pages), so the window between the remote check and the decision is short.
     const versions = await api.listAllVersions(c, pid, fid);
     const remote = await api.getFlow(c, pid, fid);
+    const local = this.pick(fid, all, remote.flow);
     const pkgSame = (other: unknown) => packages === undefined || isDeepStrictEqual(other ?? {}, packages);
     if (!sameFlow(remote.flow, local) || !pkgSame(remote.packages)) {
       try {
@@ -169,12 +213,12 @@ export class FlowService {
     return api.getVersion(this.s.client(), this.pid(), fid, vid);
   }
 
-  createVersion(fid: string, title: string, description: string, localFlows: Node[]): Promise<{ id: string }> {
+  createVersion(fid: string, title: string, description: string, all: Node[]): Promise<{ id: string }> {
     return this.q.run(async () => {
       const c = this.s.client();
       const pid = this.pid();
       const remote = await api.getFlow(c, pid, fid);
-      if (!sameFlow(remote.flow, localFlows)) throw new Error("enebular flow differs from local; save first");
+      if (!sameFlow(remote.flow, this.pick(fid, all, remote.flow))) throw new Error("enebular flow differs from local; save first");
       return api.createVersion(c, pid, fid, title, description);
     });
   }

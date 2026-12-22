@@ -65,7 +65,14 @@ cd ~/.node-red && npm install /path/to/eucassoc-node-red-plugin-enebular-0.1.0.t
 表示言語は Node-RED の言語設定（ユーザー設定 → 言語）に従います（日本語・英語）。以下のボタン名は英語表示のものです（日本語表示では「ログイン」「開く」「作成」「デプロイ」などになります）。
 
 1. サイドバーの「enebular」タブでメールアドレスとパスワードを入れて「log in」し、プロジェクトを選ぶ。
-2. フロー一覧から「open」。手元のフローは全体が置き換わります（前のフローは `.enebular/backups/` に平文の JSON で保存。`GET /flows` の中身なのでクレデンシャルは含みません）。「restore previous flows」で最新のバックアップに戻せます（全体デプロイ。enebular のフローとの結び付きは外れます）。
+2. フロー一覧から「open」。enebular のフローは**新しいタブとして追加**され、手元のフロー（とそのクレデンシャル）はそのまま残ります。追加したタブが前面に出ます。
+   - どのタブ・設定ノードがその enebular のフローかを `.enebular/flow-tabs.json`（ID だけ）に記録します。enebular に保存するとき・バージョンを作るとき・配信するときは、**そのタブと、タブ内のノードが使う設定ノード・サブフロー**だけを送り、手元の他のタブは送りません。タブ内で新しく追加した設定ノードも含まれます。新しく作ったタブは含まれません（enebular のフローに足したいノードは、そのタブの中に置いてください）。
+   - 同じフローをもう一度「open」すると（競合のときの「enebularの内容を開き直す」も同じ）、そのフローのタブだけを enebular の内容で置き換えます。手元のフローが使っている設定ノードは残します。
+   - 手元に、enebular のフローと同じ ID の**別の**ノードがあるときは、手元のフローを置き換えないよう、何もせずに 409 `ids in use` で止めます（まったく同じノードなら共有します）。
+   - タブを持たない enebular のフロー（空のフローなど）は、フロー名の新しいタブを作ってそこに置きます。
+   - enebular のフローのタブをすべて削除してデプロイすると、enebular には保存せず、結び付きを外します。
+   - 0.1.1 までに開いたフロー（エディタ全体がそのフローだった）は、enebular 上のタブを手がかりに同じ扱いになります。
+   - 念のため、開く直前のエディタのフローを `.enebular/backups/` に平文の JSON で保存します（`GET /flows` の中身なのでクレデンシャルは含みません）。「restore previous flows」で最新のバックアップに戻せます（全体デプロイ。enebular のフローとの結び付きは外れます）。
 3. 普通に編集して Node-RED の「デプロイ」→ enebular に保存されます。クレデンシャルは enebular に送られません。
 4. 「Versions」の見出しをクリックして開き（初期状態は閉じています）、「create」（タイトルは30文字まで。enebular の制限）。
 5. 実行環境一覧で、プラグインのない実行環境に「install」。インストーラ（ファイルアセット）を配信し、`install-ok` と公開鍵（`pubkey`）を確かめ、指紋を表示します。ファイルアセットは成功・失敗にかかわらず削除します。
@@ -167,7 +174,14 @@ When a flow is opened, and after every successful save, a fingerprint of the ene
 The sidebar follows the Node-RED editor language (User Settings -> Language): English and Japanese are included. Button names below are the English ones.
 
 1. In the "enebular" sidebar tab, "log in" with your email and password, then pick a project.
-2. "open" a flow. This replaces all local flows; the previous flows are backed up in `.enebular/backups/` as plain JSON (they come from `GET /flows`, so they hold no credentials). "restore previous flows" puts the newest backup back (full deploy) and unbinds the enebular flow.
+2. "open" a flow. The enebular flow is **added as new tab(s)**; your local flows (and their credentials) stay as they are, and the added tab is brought to the front.
+   - Which tabs and config nodes are that enebular flow is recorded in `.enebular/flow-tabs.json` (ids only). Saving to enebular, creating a version and deploying send **only those tabs and the config nodes and subflows their nodes use**; your other tabs are never sent. A config node you add while editing the tab is included; a new tab is not (put nodes meant for the enebular flow on its tab).
+   - Opening the same flow again (also "reopen from enebular" after a conflict) replaces only that flow's tabs with the content on enebular. Config nodes your own flows still use are kept.
+   - If the editor has a **different** node with the same id as a node of the enebular flow, nothing is changed and the route answers 409 `ids in use`, so that your flows are not replaced (an identical node is shared).
+   - An enebular flow without a tab (an empty flow, for example) is placed on a new tab named after the flow.
+   - If you delete every tab of the enebular flow and deploy, nothing is saved to enebular and the editor is unbound from that flow.
+   - A flow opened by 0.1.1 or earlier (when the whole editor was that flow) is handled the same way, using the tabs enebular has for it.
+   - As a safety net, the editor's flows right before "open" are backed up in `.enebular/backups/` as plain JSON (they come from `GET /flows`, so they hold no credentials). "restore previous flows" puts the newest backup back (full deploy) and unbinds the enebular flow.
 3. Edit as usual and use Node-RED's own "Deploy". The flow is saved to enebular; credentials are never sent there.
 4. Click the "Versions" header to expand it (collapsed by default), then "create" a version. Titles are limited to 30 characters by enebular.
 5. In the execution environment list, click "install" on an execution environment without the plugin. The installer is deployed as a file asset. The plugin confirms `install-ok` and the execution environment's `pubkey`, then shows the key fingerprint. The file asset is deleted whether the install succeeds or fails.

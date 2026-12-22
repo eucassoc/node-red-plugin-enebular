@@ -41,7 +41,9 @@
     "selectAgent": "Select at least one execution environment",
     "saveFailed": "Could not save the flow to enebular: __reason__",
     "conflict": "The flow on enebular was changed by someone else since you opened or last saved it.",
-    "flowChanged": "Another flow is open now; nothing was saved."
+    "flowChanged": "Another flow is open now; nothing was saved.",
+    "idsInUse": "This editor has other nodes with the same ids as the enebular flow. Nothing was opened, so that your flows are not replaced.",
+    "tabsGone": "The enebular flow's tabs are not in this editor."
   },
   "loading": {
     "status": "Loading...",
@@ -73,17 +75,17 @@
   },
   "flows": {
     "heading": "Flows",
-    "noneOpen": "No flow is open. Opening a flow replaces the flows in this editor (a backup is kept).",
-    "backupNote": "The flows this editor had before the last \"open\" are kept as a backup.",
+    "noneOpen": "No flow is open. Opening a flow adds it as a new tab (your flows stay as they are).",
+    "backupNote": "The flows this editor had right before the last \"open\" are kept as a backup.",
     "restore": "restore previous flows",
     "restoreTitle": "Restore previous flows",
-    "restoreConfirm": "Replace all flows in this editor with the flows it had before the last \"open\"? The editor is no longer bound to an enebular flow afterwards.",
-    "restoreConfirmDirty": "Replace all flows in this editor with the flows it had before the last \"open\"? The editor is no longer bound to an enebular flow afterwards, and the undeployed changes here are lost.",
+    "restoreConfirm": "Replace all flows in this editor with the state it had before the last \"open\"? The editor is no longer bound to an enebular flow afterwards.",
+    "restoreConfirmDirty": "Replace all flows in this editor with the state it had before the last \"open\"? The editor is no longer bound to an enebular flow afterwards, and the undeployed changes here are lost.",
     "restoreButton": "restore",
     "restoreFailed": "Could not restore the backup: __error__",
     "openTitle": "Open flow",
-    "openDirty": "This editor has undeployed changes. Opening \"__title__\" replaces all flows here. Continue?",
-    "openClean": "Open \"__title__\"? This replaces all flows in this editor (the current flows are backed up).",
+    "openDirty": "This editor has undeployed changes. Opening \"__title__\" reloads the editor and the undeployed changes are lost. Continue?",
+    "openClean": "Open \"__title__\" in a new tab? Your flows stay as they are. If this flow is already in the editor, its tabs are replaced with the content on enebular.",
     "openAnyway": "open anyway",
     "openFailed": "Could not open flow: __error__"
   },
@@ -95,7 +97,7 @@
     "createTitle": "Create version",
     "titlePlaceholder": "title (max 30 characters)",
     "descPlaceholder": "description (optional)",
-    "createNote": "The current editor contents are sent; they must match what was last saved to enebular (deploy first).",
+    "createNote": "The tabs of the open enebular flow are sent; they must match what was last saved to enebular (deploy first).",
     "created": "Version created",
     "viewTitle": "Version: __title__",
     "loadFailed": "Could not load version: __error__",
@@ -186,7 +188,8 @@
     "saved": "Saved to enebular",
     "failed": "Failed to save to enebular: __error__",
     "skipped": "enebular save skipped: could not read the enebular status (__error__)",
-    "unknown": "unknown"
+    "unknown": "unknown",
+    "unlinked": "All tabs of the enebular flow were deleted, so nothing was saved to enebular and the editor is no longer bound to that flow."
   },
   "notice": {
     "warning": "enebular: __message__",
@@ -197,7 +200,7 @@
     "reopen": "reopen from enebular",
     "overwrite": "overwrite with local",
     "overwriteTitle": "Overwrite the flow on enebular",
-    "overwriteConfirm": "Overwrite the flow on enebular with this editor's flows? The other person's changes will be lost.",
+    "overwriteConfirm": "Overwrite the flow on enebular with this editor's tabs of that flow? The other person's changes will be lost.",
     "unsaved": "Not saved to enebular: the flow there was changed by someone else since you opened or last saved it."
   }
 }

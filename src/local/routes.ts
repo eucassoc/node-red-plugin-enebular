@@ -7,7 +7,9 @@ import { LocalStore } from "../store/files";
 import { Vault, type Creds } from "../store/vault";
 import { PendingCleanup } from "./cleanup";
 import { DeployService } from "./deploy";
-import { ConflictError, FlowService } from "./flows";
+import { randomBytes } from "node:crypto";
+import { extractFlow, IdCollisionError, mergeForOpen } from "../flow/extract";
+import { ConflictError, FlowService, TabsGoneError } from "./flows";
 import { AgentKeys, Handoff } from "./handoff";
 import { InstallService } from "./install";
 import { Session } from "./session";
@@ -207,6 +209,8 @@ export function registerRoutes(RED: RED): void {
         else if (e instanceof UnsupportedMediaType) res.status(415).json({ error: msg });
         else if (e instanceof FlowChanged) res.status(409).json({ error: "flow changed" });
         else if (e instanceof ConflictError) res.status(409).json({ error: "conflict" });
+        else if (e instanceof IdCollisionError) res.status(409).json({ error: "ids in use", count: e.count });
+        else if (e instanceof TabsGoneError) res.status(400).json({ error: msg });
         else if (e instanceof EnebularHttpError) {
           const m = `enebular ${e.method} ${e.path} failed with ${e.status}`;
           RED.log.warn(`[enebular] ${m}`);
@@ -279,6 +283,8 @@ export function registerRoutes(RED: RED): void {
     return api.listFlows(x.session.client(), pid);
   });
 
+  // Opens an enebular flow as tab(s) of its own next to the user's flows: nothing of the user's is replaced. Opening a
+  // flow that is already here refreshes its tabs from enebular. The editor's flows are backed up first all the same.
   post("/open", (req) => {
     const x = en();
     const b = body(req);
@@ -288,10 +294,11 @@ export function registerRoutes(RED: RED): void {
     return x.queue.run(async () => {
       // (1) fetch the enebular flow first, so a failure leaves no backup behind
       const { flows, warnings } = await x.flows.openPayload(flowId);
-      // (2) back up the current flows
+      // (2) read and back up the current flows
       const cur = await adminCall(base, "flows", "GET", authz, { "Node-RED-API-Version": "v1" });
       if (cur.status !== 200) throw new Error(`could not read current flows (HTTP ${cur.status})`);
-      x.plain.writeJson(`${BACKUPS}/${new Date().toISOString().replace(/:/g, "-")}.json`, JSON.parse(cur.text));
+      const local = JSON.parse(cur.text) as api.Node[];
+      if (!Array.isArray(local)) throw new Error("could not read current flows");
       let title = typeof b.title === "string" && b.title ? b.title : "";
       if (!title) {
         try {
@@ -302,13 +309,23 @@ export function registerRoutes(RED: RED): void {
           title = String(hit?.title ?? hit?.name ?? "");
         } catch { /* title is cosmetic */ }
       }
-      // (3) replace the running flows
-      const r = await adminCall(base, "flows", "POST", authz, { "Node-RED-Deployment-Type": "full", "Node-RED-API-Version": "v1" }, JSON.stringify(flows));
+      // (3) add the flow as its own tab(s); refused (nothing written) when its node ids are taken by other nodes
+      const prev = x.flows.membership(flowId);
+      const merged = mergeForOpen(local, flows, {
+        prev,
+        legacy: !prev && x.session.config().openFlowId === flowId,
+        label: title || flowId,
+        newId: () => randomBytes(8).toString("hex"),
+      });
+      x.plain.writeJson(`${BACKUPS}/${new Date().toISOString().replace(/:/g, "-")}.json`, local);
+      // (4) deploy: only the flows that changed are restarted
+      const r = await adminCall(base, "flows", "POST", authz, { "Node-RED-Deployment-Type": "flows", "Node-RED-API-Version": "v1" }, JSON.stringify(merged.flows));
       if (r.status < 200 || r.status >= 300) throw new Error(`could not apply flows (HTTP ${r.status})`);
-      // (4)
+      // (5)
       x.session.setOpenFlow(flowId, title || flowId);
+      x.flows.setMembership(flowId, merged.membership);
       x.flows.setBaseline(flowId, flows);
-      return { warnings };
+      return { warnings, tab: merged.membership.tabs[0] ?? null };
     });
   });
 
@@ -339,7 +356,16 @@ export function registerRoutes(RED: RED): void {
     if (b.flowId !== undefined && (typeof b.flowId !== "string" || b.flowId !== openFlowId(x))) throw new FlowChanged("flow changed");
     return x.flows
       .save(openFlowId(x), b.flows as api.Node[], pk as Record<string, string>, (id) => RED.nodes.getCredentials(id), b.force === true)
-      .then(() => ({ ok: true }));
+      .then(
+        () => ({ ok: true }),
+        (e) => {
+          // The user deleted every tab of the open flow: it is no longer in this editor, so it is no longer open here.
+          // Nothing was sent to enebular.
+          if (!(e instanceof TabsGoneError)) throw e;
+          x.session.clearOpenFlow();
+          return { ok: true, unlinked: true };
+        },
+      );
   });
 
   get("/versions", () => {
@@ -405,10 +431,15 @@ export function registerRoutes(RED: RED): void {
     const aid = id(req.params.aid, "agentId");
     const b = body(req);
     if (!Array.isArray(b.nodes)) throw new BadRequest("nodes must be an array");
-    const cur = x.vault.getOverride(openFlowId(x), aid);
+    const fid = openFlowId(x);
+    const cur = x.vault.getOverride(fid, aid);
+    // Only the open enebular flow's nodes: the sidebar sends the editor's credential nodes, and the editor's whole flow set.
+    const m = x.flows.membership(fid);
+    const ofFlow = m && Array.isArray(b.flows) ? new Set(extractFlow((b.flows as unknown[]).filter((n): n is api.Node => isObj(n) && typeof n.id === "string" && typeof n.type === "string"), m).map((n) => n.id)) : undefined;
     const fields: { nodeId: string; nodeName: string; type: string; field: string; isPassword: boolean; set: boolean }[] = [];
     for (const n of b.nodes as unknown[]) {
       if (!isObj(n) || typeof n.id !== "string" || typeof n.type !== "string" || !isObj(n.defs)) throw new BadRequest("invalid node entry");
+      if (ofFlow && !ofFlow.has(n.id)) continue;
       const mine = Object.prototype.hasOwnProperty.call(cur, n.id) && isObj(cur[n.id]) ? cur[n.id] : {};
       for (const [field, def] of Object.entries(n.defs)) {
         const v = Object.prototype.hasOwnProperty.call(mine, field) ? mine[field] : undefined;

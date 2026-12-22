@@ -124,11 +124,11 @@ describe("local role", () => {
     expect(s.text).not.toContain("TOK");
   }, 90_000);
 
-  it("open replaces flows and sets credentials", async () => {
+  it("open adds the flow and sets credentials", async () => {
     const h = await boot();
     const o = await loggedInAndOpened(h);
     expect(o.status).toBe(200);
-    expect(o.json).toEqual({ warnings: [] });
+    expect(o.json).toEqual({ warnings: [], tab: "t1" });
     const flows = (await h.call("GET", "/flows")).json as any[];
     expect(flows.map((n) => n.id).sort()).toEqual(["b1", "m1", "t1"]);
     const c = await h.call("GET", "/credentials/mqtt-broker/b1");
@@ -164,7 +164,7 @@ describe("local role", () => {
     expect((await h.call("GET", "/enebular/status")).json).toMatchObject({ hasBackup: true, openFlow: { id: "F1" } });
 
     expect(await h.rawPost("/enebular/restore-backup")).toBe(415);
-    expect(((await h.call("GET", "/flows")).json as any[]).map((n) => n.id).sort()).toEqual(["b1", "m1", "t1"]);
+    expect(((await h.call("GET", "/flows")).json as any[]).map((n) => n.id).sort()).toEqual(["b1", "m1", "o1", "o2", "t1"]);
     const r = await h.call("POST", "/enebular/restore-backup", {});
     expect(r.status).toBe(200);
     expect(r.json).toEqual({ ok: true, backup: file });
@@ -172,6 +172,57 @@ describe("local role", () => {
     expect((await h.call("GET", "/enebular/status")).json.openFlow).toBeNull();
     // the admin API call carried the caller's token: without it the plugin endpoint itself is refused
     expect((await h.call("POST", "/enebular/restore-backup", {}, false)).status).toBe(401);
+  }, 90_000);
+
+  it("open keeps the user's flows and their credentials; save, reopen and the field list only touch the enebular tab", async () => {
+    const h = await boot();
+    const mine = [
+      { id: "u1", type: "tab", label: "Mine" },
+      { id: "ub", type: "mqtt-broker", name: "home", broker: "localhost", port: "1883", credentials: { user: "me", password: "my-pw" } },
+      { id: "un", type: "mqtt in", z: "u1", topic: "y", broker: "ub", x: 1, y: 1, wires: [[]] },
+    ];
+    expect((await h.call("POST", "/flows", mine)).status).toBeLessThan(300);
+    expect((await loggedInAndOpened(h)).status).toBe(200);
+    const after = (await h.call("GET", "/flows")).json as any[];
+    expect(after.map((n) => n.id)).toEqual(["u1", "ub", "un", "t1", "b1", "m1"]);
+    expect((await h.call("GET", "/credentials/mqtt-broker/ub")).json).toMatchObject({ user: "me", has_password: true });
+
+    // save: only the enebular flow's nodes go to enebular
+    expect((await h.call("POST", "/enebular/save", { flowId: "F1", flows: after, packages: {} })).status).toBe(200);
+    expect(h.fake.puts.at(-1).flow.map((n: any) => n.id).sort()).toEqual(["b1", "m1", "t1"]);
+    expect(JSON.stringify(h.fake.puts)).not.toContain("my-pw");
+
+    // device values list only the enebular flow's credential nodes
+    const nodes = [{ id: "ub", type: "mqtt-broker", defs: { password: { type: "password" } } }, { id: "b1", type: "mqtt-broker", defs: { password: { type: "password" } } }];
+    const fl = await h.call("POST", "/enebular/agents/A1/overrides/fields", { nodes, flows: after });
+    expect(fl.json.fields.map((f: any) => f.nodeId)).toEqual(["b1"]);
+
+    // reopen after a change on enebular: its tab is refreshed, the user's tab stays
+    h.fake.setRemote([FLOW[0], FLOW[1], { ...FLOW[2], topic: "changed" }]);
+    expect((await h.call("POST", "/enebular/open", { flowId: "F1" })).status).toBe(200);
+    const re = (await h.call("GET", "/flows")).json as any[];
+    expect(re.map((n) => n.id).sort()).toEqual(["b1", "m1", "t1", "u1", "ub", "un"]);
+    expect(re.find((n) => n.id === "m1").topic).toBe("changed");
+    expect((await h.call("GET", "/credentials/mqtt-broker/ub")).json).toMatchObject({ user: "me", has_password: true });
+
+    // deleting every tab of the enebular flow unbinds it instead of saving an empty flow
+    const puts = h.fake.puts.length;
+    const s = await h.call("POST", "/enebular/save", { flowId: "F1", flows: mine.map(({ credentials: _c, ...n }) => n), packages: {} });
+    expect(s.json).toEqual({ ok: true, unlinked: true });
+    expect(h.fake.puts.length).toBe(puts);
+    expect((await h.call("GET", "/enebular/status")).json.openFlow).toBeNull();
+  }, 90_000);
+
+  it("open is refused (409 'ids in use', nothing written) when another node in the editor has an id of the enebular flow", async () => {
+    const h = await boot();
+    const clash = [{ id: "u1", type: "tab", label: "Mine" }, { id: "m1", type: "inject", z: "u1", x: 1, y: 1, wires: [[]] }];
+    expect((await h.call("POST", "/flows", clash)).status).toBeLessThan(300);
+    const o = await loggedInAndOpened(h);
+    expect(o.status).toBe(409);
+    expect(o.json).toEqual({ error: "ids in use", count: 1 });
+    expect(((await h.call("GET", "/flows")).json as any[]).map((n) => n.id)).toEqual(["u1", "m1"]);
+    expect(existsSync(join(h.userDir, ".enebular", "backups"))).toBe(false);
+    expect((await h.call("GET", "/enebular/status")).json.openFlow).toBeNull();
   }, 90_000);
 
   it("body-less mutating POSTs require Content-Type application/json (415)", async () => {

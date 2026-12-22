@@ -252,7 +252,8 @@ export function registerRoutes(RED: RED): void {
       loggedIn: !!(cfg.email && cfg.password),
       email: cfg.email ?? null,
       projectId: cfg.projectId ?? null,
-      openFlow: cfg.openFlowId ? { id: cfg.openFlowId, title: cfg.openFlowTitle ?? cfg.openFlowId } : null,
+      // tabs: the open flow's tabs in this editor, for the sidebar to mark them (empty until opened or saved by 0.1.2+)
+      openFlow: cfg.openFlowId ? { id: cfg.openFlowId, title: cfg.openFlowTitle ?? cfg.openFlowId, tabs: x.flows.membership(cfg.openFlowId)?.tabs ?? [] } : null,
       plaintext: x.store.plaintext,
       hasBackup: !!newestBackup(x),
       notices: x.flows.takeNotices(),

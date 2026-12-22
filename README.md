@@ -65,7 +65,7 @@ cd ~/.node-red && npm install /path/to/eucassoc-node-red-plugin-enebular-0.1.0.t
 表示言語は Node-RED の言語設定（ユーザー設定 → 言語）に従います（日本語・英語）。以下のボタン名は英語表示のものです（日本語表示では「ログイン」「開く」「作成」「デプロイ」などになります）。
 
 1. サイドバーの「enebular」タブでメールアドレスとパスワードを入れて「log in」し、プロジェクトを選ぶ。
-2. フロー一覧から「open」。enebular のフローは**新しいタブとして追加**され、手元のフロー（とそのクレデンシャル）はそのまま残ります。追加したタブが前面に出ます。
+2. フロー一覧から「open」。enebular のフローは**新しいタブとして追加**され、手元のフロー（とそのクレデンシャル）はそのまま残ります。追加したタブが前面に出ます。開いているフローのタブには、タブ名の前に enebular のロゴが付きます（表示だけで、タブ名は変えないので enebular には保存されません）。
    - どのタブ・設定ノードがその enebular のフローかを `.enebular/flow-tabs.json`（ID だけ）に記録します。enebular に保存するとき・バージョンを作るとき・配信するときは、**そのタブと、タブ内のノードが使う設定ノード・サブフロー**だけを送り、手元の他のタブは送りません。タブ内で新しく追加した設定ノードも含まれます。新しく作ったタブは含まれません（enebular のフローに足したいノードは、そのタブの中に置いてください）。
    - 同じフローをもう一度「open」すると（競合のときの「enebularの内容を開き直す」も同じ）、そのフローのタブだけを enebular の内容で置き換えます。手元のフローが使っている設定ノードは残します。
    - 手元に、enebular のフローと同じ ID の**別の**ノードがあるときは、手元のフローを置き換えないよう、何もせずに 409 `ids in use` で止めます（まったく同じノードなら共有します）。
@@ -174,7 +174,7 @@ When a flow is opened, and after every successful save, a fingerprint of the ene
 The sidebar follows the Node-RED editor language (User Settings -> Language): English and Japanese are included. Button names below are the English ones.
 
 1. In the "enebular" sidebar tab, "log in" with your email and password, then pick a project.
-2. "open" a flow. The enebular flow is **added as new tab(s)**; your local flows (and their credentials) stay as they are, and the added tab is brought to the front.
+2. "open" a flow. The enebular flow is **added as new tab(s)**; your local flows (and their credentials) stay as they are, and the added tab is brought to the front. The open flow's tabs show the enebular logo before their name (display only: the tab name is not changed, so nothing extra is saved to enebular).
    - Which tabs and config nodes are that enebular flow is recorded in `.enebular/flow-tabs.json` (ids only). Saving to enebular, creating a version and deploying send **only those tabs and the config nodes and subflows their nodes use**; your other tabs are never sent. A config node you add while editing the tab is included; a new tab is not (put nodes meant for the enebular flow on its tab).
    - Opening the same flow again (also "reopen from enebular" after a conflict) replaces only that flow's tabs with the content on enebular. Config nodes your own flows still use are kept.
    - If the editor has a **different** node with the same id as a node of the enebular flow, nothing is changed and the route answers 409 `ids in use`, so that your flows are not replaced (an identical node is shared).

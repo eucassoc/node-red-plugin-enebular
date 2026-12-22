@@ -135,7 +135,7 @@ describe("local role", () => {
     expect(c.json).toMatchObject({ user: "u", has_password: true });
     expect(c.text).not.toContain("s3cret-pw");
     const st = (await h.call("GET", "/enebular/status")).json;
-    expect(st.openFlow).toEqual({ id: "F1", title: "Demo" });
+    expect(st.openFlow).toEqual({ id: "F1", title: "Demo", tabs: ["t1"] });
   }, 90_000);
 
   it("open writes a backup", async () => {

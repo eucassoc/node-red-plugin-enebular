@@ -36,6 +36,9 @@
 .enb-dlg table { width: 100%; border-collapse: collapse; }
 .enb-dlg td, .enb-dlg th { padding: 3px 4px; text-align: left; vertical-align: middle; }
 .enb-dlg pre { max-height: 55vh; overflow: auto; background: #f6f6f6; padding: 6px; font-size: 11px; white-space: pre-wrap; word-break: break-all; }
+/* Tabs of the open enebular flow: the enebular logo before the tab name (the label itself is not changed, so nothing
+   extra is saved). Marked by class on Node-RED's tab element (#red-ui-tab-<id>): not a public API, cosmetic only. */
+li.enb-ene-tab > a.red-ui-tab-label::before { content: ""; display: inline-block; flex: none; width: 14px; height: 14px; margin-right: 5px; vertical-align: -2px; background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAANvElEQVR42tVaa5Bc1XH+us+5c+e1L2lHQig8JEQog2wMiEcJEFoXb6FABc0kMrgMCa68qkwlLioJKTy7wg8cEhIXVWDsxAQSyWamDAIBEi/tyKANqoAhISuMQQgkpN3V7mp3Hjuve8/p/JiZ1WrZJxhXfKumauremT59ur/u/rrPBX7LL5rufioV597YEZqPsLUAMliLzrWdhojkkyiUSqVULBYbX3dwcFDi8bidszwR0P9HS6dSKTW7BwQEgnR3PxzsL+24uICDS7yStFhBUAiaCETgj2/QAoqEHI5FA3TyGFVjT92c+OZbIiAiyNwMJ5ROp51oNBoHcG6xWMwppfqi0eiBUCi0+5JLLsmLCE32hG58SSaTfBb2UnP3RcsGS//1YNXmLg+GXETCCsw0BdgIIgIRARPBlAVkgs+65N4/xGbffJRvXL29vf6aNWteI6KLANzV3NysstksyuXy/meeeeY7RPQvyWSSu7q67FQeIKC2oPyvBHAWgH44w/lhxe1MlM0SWoFcjokoT7kcoNve58Hh95pDwQgFq21jK1cm+n9dkHnzzTcXDQ4O3lEsl24H4LhBF8bIH627+uqHU6mUSiQS5mMQ+vcXr7/Ul9LJ1tiAsqEgs1IQ4hpMfCsgH2Sq1lSLpAI+isuHb9lwf/cxnMZVPH6mEB2z0HwvEaFMJqM6Ojp8ANi5c+dlxXLpx1rr5bl87sOWaPNZV111VVFqLhbdwNXu3Y8u2jv0s11N7R4ZY6BIwGSPbVEAEYG1gMCimo+YcMS9TSSlMpleymRgE4ku86nTYg3j/oSN7Orp6VmTzee2xtpjq3Kj2QsB7Eyn0wqA0Y2gcN0zR4K5A0vzY/vtArdVxgAAAzWpUUArlyplnyg4pFqji1pa6YuD1665ffAzy+/1jXR3d+vVq1cf2rdv3+UfHjiwy/f9ywHsbKTacQ9U9N62E84urC8WFRQX4cIACEOERKzvW/ilcCRQ9HIXD9xw0Z17GpBJJNLms0yfHR0dfiqVUqeddlr2xSdfvCoUCp0NAJlMxjYKlkok0mbrrrvXOC29u7KFfjAriFiAbB06gDEWAWqHGVt+58aro9/LZDLc0bHLn09xahQlAEin09y41wjI2WJjqmJGjezz1GsPhYvDbywfPtpvqspa8oq2WGTRjieVChANQytuo6/f9Pgv51N85qLcXH8rItTZ2UkT06gWAYiAprzH1m1xWpp8DQcAAtBixFd56wbDtnwkevQrN/5z3+Q8PBeFdu7ceXGxXL7c8yorAYpBADANOlq9HdCBl6688spdiUTCiAjXrSwzxMXxhSyRjjOQNjnbf0pV9/5CNecBAEwMIkAZA+20QlzvO0lJ3oXODNdq7/RWqi9mtr/wwjqvWr4zP1ZY7TgOnEAAYqWhDJRWKFcrd23btu1VZv42ET09E1xmpBKpVFzZVjrfcTnMOuiwcoMBUq4F6UrJjPjtwy8lVqarc3FxZ2cnnt3+7D8J8HVjDEqlkhCRIaLJtUdEhMNuiIkJnuf9wPO82xOJRHWumxinErHYtc5g4d2DQwNDFgA8tyxcztnWE0+id47+2UjX2pXVBleagcvwpk2bzKoLLtgScJ2NIyOjhonAzGriWpNggXKlbACgqanpT4loeU9Pzw2dnZ2VRrGaaQOcSsUVAIyaw+eHTtj/UdMp7x5uXfbe4fYl/X2ty7ID4eiR/rPbHr8SAKXScZ5OUDqd5kQiYbZu3fotNxDYODIyWmUiBUDNmmEISggqV8hVQ+HQlQMDA490dXXZdDrNs0Ko4aruPQ+fUKi+9ocl74goIjImBNbEbJuwasXGB08+eXVpIl+aKmB37Nhxged5u8uVii8QJSJExyNmVnZHIC8aiYSI6MvXXHPNT2bLTjQBAur991+PjmAEANBsPDn99GtKROTNtmYymaT169ergwcPvtnW1nbm2NgYSPEn5UIIaAfFYnF06dKlp5533nm5CRloys5LJRJp8+zLd19iw++8nC8egmINY3wEdRgmtyK54erv353svkx1TVG4Gh7s6ekJDQwM3ElErTXDC4OEJoBdarlLICAB7IR7ABHEAiCBFWuHmHnf4sWLn1i9enVppoAeh9Dzr3zvxP7sG18dKw0CYDCLuC4XdGnFtps3PPDhJ+H3v9GeWEQYgDv5GREXMUe9u7u79a9LsUwmg66urlmpyjiEnvv5fRd7obdeKZT6QKRAYGhEkR9uP/erN9z/RlKS3PUpeP5ndene3rQAQLaSPTg8cujeQvmIaNawqCJgmxCltj4A6ESndKHrt2as8qllinw24TI5mMch9LMdm84e9nY/NVY9ChZFxFV2zQKwf9YVX9v4/bdnI3H159MSsc8MQvH4mQIALS0LheXkfKQcEYBB8OCYVlFee3Uughqbq7WCULFYL0ciEe7r66NAIEBaaxoZGSEAiCE2vaAYAAw2vtSnW8AgBhGLxQCgunLlyuo0ECIAEwuQmVOT0XOgJzT0P0ObjZGTrPFdMLsQcUDQJMQg8HHCpxye+fXHqu5EgcAAcGr0i8Rvirbp4ljuH66//vq/7+7u1h0dHb5uQOjJF7/9haHKK48VSkOiWBHEeOFg04gtLtl0W3zzS/FUXKUntY9EJHUOX3r8ya2Lm5uaVuXyOTBxjTRITe2PxQPNEo5C9f9rgBggC2N8gATVaqV5SjbqukGKqAUOMQsxE0E46LQuMXbhUhFQOg2kp87XDMAS8Q/Klcpq3/Ork5ln3VOT/TdJaYYIgYhBZAEygCiIGIgYEJHve1UNJn8GW0yGkJ01JhsNTCaTiQyPjrzNREt935dJgqaxeAMqAoIGqTIMDcK3wzCSBzNDUTM0lgB+zI9GWnWhMLwpEY8nxyEkkmSiLvtM5p7P5/w3HhkrH62RSBEoIUvS3Odi2Z98+YZ7D0/FSYhI6oyxsG3btr9xHOc/crmcD6aZNyCoDQ3AEAKs+ghj9j9RwS/hc26C4QJw8DsIqnMRdlcDxeMNyun03nqbJNr3y4t8v7TI2mLMmsoiY8qLBIWTfJNfkEwmubOzc0r0JhIJk0ql1Pr16zeXSqVHWlpbHRHxpnZffY7AZUAIIA1ffYBhuwVF/jkM5eowUvUP4Om3MCpbkLcvwI1k6wkhM1048cdHz3McCQKg119/XR06fHhLKBzaMDIyIgAMCIrQCAKqyaQKSJpg3V4csU/At0fB3AhcM8lVDIgyAUerZj63+6ZrtnwpmbTc1QVLDQi9tOe+s3LVvT8aKx2RukNALFbg+2SDhxy37Z7E2h++NVNBa8QDADyzfXuXNeavlVaBUrEEY40FYAkMQRWEAEgZzvJPOY83oFjDiqm1NNO0bSDPhrmdQnzOpTev+9fdqVRcjUMonysEjo72n3Y0O3DGaH7gjGxh4IyR3MCZ2dzQyooZXTeWG7spmbxMr12b4bmU+euuvfabbiBwIaz8m2Y1FAmFuTnapBufluaFWoWHuWj21dKuWNB0yqMRL8oiWKSyOfyNmifTs3EhmuTK+Z2oNFrBPXv2LMxms180xiwzxrQrZatKNfWVg8/dNFDctm6sMmYIrOYg1jpamMpLD55/ysunrVpFnm40Kluev+PEfPG/by1WB2rGVJpYiIkCWik4Ebe12XrREWOj99x2w4/z0/XHEwNbRDidTtOFF144DOClyb956IlLVwSaeR2VaY4HW7VDFVYVBrY5ADydrg+2os7C5QtOOfFbYxUFWHWs6gvBWoNKJQdHC7h6YrS7O/mNwcG9nEjMPCciIjtx5NKYKH+AjD4Va/33Cp1D1syPthIYEMHChZ+3kzqyX7nA6a0TqpdMwI4BUHUD4ZLn+RB4n4pBNujLw09fe7V1Dm7Pl/KWiOcyBbDBgCWunvrubb/X/TkisvrYXOfv/D7/4DmsywusT0FWHBDraCImsUJEoH/cfAGRMAWDTkD5iz669cbNm+v7pPkESTyetjXieemeD/JPjOpgodlatmKF65361PCxvtW6WVN18Q4issnuy/R4DCxf/hU31/fDB6zKLoO1YA0wazARiAnM9dxsCVZKYHMEP3n6z7+gTm2/C3v3IhY7YteuzczpfJgIkkrF1XXX/e3Ij7Ze94COFu7MjharBB043vnHCp8IrHKgvOLCfMw5517gMUJmrT0udHoO9IQq7i/Ul5bcXrDGb3DbOkE6zMAg9QM4AS0G+K5Jpy/XiUSiNBke8Xhq1oNpEVBnJ+iWW5KBnW/teZ7CH16aG8t5kAgDlsfHXPAA8Q0rR4cCC6ErK/7glut/mmqwY5ookAiy+envtrHau6bov8u+OOwo1yWGYtFMJCRMYq2QQhCAhbHWITEUDYVLC1tO3d6x6r6huQ+xamu++uyrzXv9zs0cOXRdySvCM/VeQAANjVDYgy0vLlDpc3/xxzc++ujEkyGaeMidRJLO24YFOX7nLw0P3R5plYhvLJgbM90JRrUaAhqnu5oJ5XxsVMuyh7TEHtyw7o4DDejOZROAwmPP3/q1Eg7eUiwfPd1KxQGRddGcCwViz4XV7973+1fc86vJx1rTZt/9+/e3HsqnVhw+cERqBx4AJmYfD7CKj1NOTCVI0tSkgye8u+GKv3p/pmn2FJuoZzzGCy882FLShx3fd6VNbxzr6FhWns+ZHDUm1r/59yHiaiqjplJxlUwmeV5jlVrxSXyiCe1cgng+L5zMNNL8P9bRPP2d8WLsAAAAAElFTkSuQmCC") center / contain no-repeat; }
 </style>
 <script type="text/javascript">
 (function () {
@@ -303,6 +306,7 @@
   function loadStatus() {
     return load("status", "status", function (s) {
       S.status = s;
+      markTabs();
       if (s && Array.isArray(s.notices) && s.notices.indexOf("baseline-adopted") >= 0) RED.notify(t("notice.baselineAdopted"), "warning");
     }, function () { S.status = null; });
   }
@@ -976,6 +980,35 @@
     return dlg;
   }
 
+  // ---------- enebular tab marks ----------
+  /** The open enebular flow's tabs get the logo before their name. Re-applied whenever the tab bar changes (tabs added,
+   *  renamed, reordered, re-rendered) and whenever the status changes (open, reopen, unbound). */
+  var markObserver = null;
+  var marking = false;
+  function markTabs() {
+    var bar = document.getElementById("red-ui-workspace-tabs");
+    if (!bar) return;
+    var want = {};
+    var of = S.status && S.status.openFlow;
+    if (of && Array.isArray(of.tabs)) of.tabs.forEach(function (id) { want["red-ui-tab-" + String(id).replace(".", "-")] = true; });
+    marking = true;
+    try {
+      $(bar).find("li.red-ui-tab").each(function () {
+        var on = !!want[this.id];
+        if (on !== $(this).hasClass("enb-ene-tab")) $(this).toggleClass("enb-ene-tab", on);
+      });
+    } finally { marking = false; }
+    if (!markObserver && window.MutationObserver) {
+      var queued = false;
+      markObserver = new MutationObserver(function () {
+        if (marking || queued) return;
+        queued = true;
+        setTimeout(function () { queued = false; markTabs(); }, 0);
+      });
+      markObserver.observe(bar, { childList: true, subtree: true });
+    }
+  }
+
   /** After "open" reloaded the editor: bring the opened flow's tab to the front (once the flows are loaded). */
   function showOpenedTab() {
     var id;
@@ -1020,6 +1053,7 @@
         }
       } catch (e) { /* ignore */ }
       showOpenedTab();
+      try { RED.events.on("flows:loaded", markTabs); RED.events.on("workspace:change", markTabs); } catch (e) { /* cosmetic */ }
       refresh(); // renders at once: a loading line first, then the sections as their requests resolve
     }
   });

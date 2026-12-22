@@ -1,6 +1,6 @@
 {
   "name": "@eucassoc/node-red-plugin-enebular",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Node-RED plugin that bridges stock Node-RED with the enebular IoT platform",
   "license": "Apache-2.0",
   "author": "End User Computing Association (EUCA)",

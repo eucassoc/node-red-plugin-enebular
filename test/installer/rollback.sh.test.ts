@@ -8,7 +8,9 @@ const ROLLBACK = resolve(__dirname, "../../installer/rollback.sh");
 
 let root: string;
 // What install.sh writes as node-red/package.json.
-const LIVE_PKG = '{"dependencies":{"node-red":"5.0.9","node-red-plugin-enebular":"file:./plugin.tgz"}}';
+const LIVE_PKG = '{"dependencies":{"node-red":"5.0.9","@eucassoc/node-red-plugin-enebular":"file:./plugin.tgz"}}';
+// What install.sh wrote before the package was renamed to @eucassoc/node-red-plugin-enebular.
+const LIVE_PKG_UNSCOPED = '{"dependencies":{"node-red":"5.0.9","node-red-plugin-enebular":"file:./plugin.tgz"}}';
 const nr = () => join(root, "node-red");
 const cfg = () => join(nr(), ".node-red-config");
 
@@ -130,6 +132,14 @@ describe("rollback.sh", () => {
     expect(readFileSync(join(nr(), "package.json"), "utf8")).toBe('{"name":"orig"}');
     expect(asideDirs()).toHaveLength(1);
     expect(backupDirs()).toEqual([".enebular-backup-20260101-000200-3"]);
+  });
+
+  it("also rolls back a runtime installed under the old unscoped package name", () => {
+    writeFileSync(join(nr(), "package.json"), LIVE_PKG_UNSCOPED);
+    backup(".enebular-backup-20260101-000100-2", { nm: "ORIGINAL", pkg: '{"name":"orig"}' });
+    const r = run();
+    expect(r.code).toBe(0);
+    expect(live()).toBe("ORIGINAL");
   });
 
   it("refuses when the live runtime does not depend on node-red-plugin-enebular, before touching anything", () => {

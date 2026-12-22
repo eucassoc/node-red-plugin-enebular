@@ -54,9 +54,9 @@ describe("sidebar message catalogs", () => {
     expect(Object.keys(en).filter((k) => !used.includes(k))).toEqual([]);
   });
   it("uses the namespace Node-RED registers for this plugin (<module>/<file>)", () => {
-    expect(html).toContain('var NS = "node-red-plugin-enebular/enebular:"');
+    expect(html).toContain('var NS = "@eucassoc/node-red-plugin-enebular/enebular:"');
     const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
-    expect(pkg.name).toBe("node-red-plugin-enebular");
+    expect(pkg.name).toBe("@eucassoc/node-red-plugin-enebular");
     expect(pkg["node-red"].plugins.enebular).toBe("plugin/enebular.js");
     expect(pkg.files).toContain("plugin");
   });

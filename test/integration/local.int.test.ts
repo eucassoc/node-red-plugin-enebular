@@ -71,8 +71,8 @@ async function boot(o: { adminAuth?: boolean; role?: string; settings?: Record<s
   cleanups.push(() => fake.close());
   const userDir = mkdtempSync(join(tmpdir(), "enb-int-"));
   cleanups.push(() => rmSync(userDir, { recursive: true, force: true }));
-  mkdirSync(join(userDir, "node_modules"));
-  symlinkSync(ROOT, join(userDir, "node_modules", "node-red-plugin-enebular"), "dir");
+  mkdirSync(join(userDir, "node_modules", "@eucassoc"), { recursive: true });
+  symlinkSync(ROOT, join(userDir, "node_modules", "@eucassoc", "node-red-plugin-enebular"), "dir");
   const auth = o.adminAuth
     ? `adminAuth: { type: "credentials", users: [{ username: "admin", password: require(${JSON.stringify(join(ROOT, "node_modules/bcryptjs"))}).hashSync("pw", 8), permissions: "*" }] },`
     : "";

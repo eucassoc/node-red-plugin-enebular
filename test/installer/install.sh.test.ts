@@ -35,9 +35,9 @@ beforeEach(() => {
   exe(
     join(bin, "npm"),
     `[ -n "$FAKE_NPM_FAIL" ] && exit 1
-mkdir -p node_modules/.bin node_modules/node-red-plugin-enebular
+mkdir -p node_modules/.bin node_modules/@eucassoc/node-red-plugin-enebular
 echo NEW > node_modules/.bin/node-red; chmod +x node_modules/.bin/node-red
-echo '{"name":"node-red-plugin-enebular","version":"0.1.0"}' > node_modules/node-red-plugin-enebular/package.json
+echo '{"name":"@eucassoc/node-red-plugin-enebular","version":"0.1.0"}' > node_modules/@eucassoc/node-red-plugin-enebular/package.json
 echo "$@" > npm-args.txt`,
   );
 });
@@ -64,7 +64,7 @@ describe("install.sh", () => {
     expect(settings).toContain("httpAdminRoot: false");
     expect(settings).toContain('enebular: { role: "agent" }');
     expect(JSON.parse(readFileSync(join(nr(), "package.json"), "utf8"))).toEqual({
-      dependencies: { "node-red": "5.0.9", "node-red-plugin-enebular": "file:./plugin.tgz" },
+      dependencies: { "node-red": "5.0.9", "@eucassoc/node-red-plugin-enebular": "file:./plugin.tgz" },
     });
     const backups = readdirSync(nr()).filter((n) => n.startsWith(".enebular-backup-"));
     expect(backups).toHaveLength(1);
@@ -114,7 +114,7 @@ describe("install.sh", () => {
 
   it("rolls back a failure after the swap", () => {
     // settings.js dir becomes unwritable-by-replacement: make settings.js a directory so the rewrite fails
-    exe(join(bin, "npm"), `mkdir -p node_modules/.bin; : > node_modules/.bin/node-red; chmod +x node_modules/.bin/node-red\nmkdir -p node_modules/node-red-plugin-enebular; echo '{"version":"0.1.0"}' > node_modules/node-red-plugin-enebular/package.json\nrm -rf "${nr()}/.node-red-config/settings.js"; mkdir "${nr()}/.node-red-config/settings.js"`);
+    exe(join(bin, "npm"), `mkdir -p node_modules/.bin; : > node_modules/.bin/node-red; chmod +x node_modules/.bin/node-red\nmkdir -p node_modules/@eucassoc/node-red-plugin-enebular; echo '{"version":"0.1.0"}' > node_modules/@eucassoc/node-red-plugin-enebular/package.json\nrm -rf "${nr()}/.node-red-config/settings.js"; mkdir "${nr()}/.node-red-config/settings.js"`);
     const r = run();
     expect(r.code).toBe(1);
     expect(r.out).toContain("install-fail settings");
@@ -129,7 +129,7 @@ describe("install.sh", () => {
     rmSync(join(nr(), ".node-red-config/settings.js"));
     exe(
       join(bin, "npm"),
-      `mkdir -p node_modules/.bin; : > node_modules/.bin/node-red; chmod +x node_modules/.bin/node-red\nmkdir -p node_modules/node-red-plugin-enebular; echo '{"version":"0.1.0"}' > node_modules/node-red-plugin-enebular/package.json\necho NEWLOCK > package-lock.json\nmkdir "${nr()}/.node-red-config/settings.js"`,
+      `mkdir -p node_modules/.bin; : > node_modules/.bin/node-red; chmod +x node_modules/.bin/node-red\nmkdir -p node_modules/@eucassoc/node-red-plugin-enebular; echo '{"version":"0.1.0"}' > node_modules/@eucassoc/node-red-plugin-enebular/package.json\necho NEWLOCK > package-lock.json\nmkdir "${nr()}/.node-red-config/settings.js"`,
     );
     const r = run();
     expect(r.code).toBe(1);

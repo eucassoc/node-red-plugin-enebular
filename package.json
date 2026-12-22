@@ -1,13 +1,39 @@
 {
-  "name": "node-red-plugin-enebular",
+  "name": "@eucassoc/node-red-plugin-enebular",
   "version": "0.1.0",
   "description": "Node-RED plugin that bridges stock Node-RED with the enebular IoT platform",
   "license": "Apache-2.0",
+  "author": "End User Computing Association (EUCA)",
+  "homepage": "https://github.com/eucassoc/node-red-plugin-enebular#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/eucassoc/node-red-plugin-enebular.git"
+  },
+  "bugs": {
+    "url": "https://github.com/eucassoc/node-red-plugin-enebular/issues"
+  },
   "main": "dist/index.js",
-  "files": ["dist", "plugin", "installer"],
-  "engines": { "node": ">=22.9" },
-  "keywords": ["node-red", "enebular"],
-  "node-red": { "version": ">=4.0.0", "plugins": { "enebular": "plugin/enebular.js" } },
+  "files": [
+    "dist",
+    "plugin",
+    "installer"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.9"
+  },
+  "keywords": [
+    "node-red",
+    "enebular"
+  ],
+  "node-red": {
+    "version": ">=4.0.0",
+    "plugins": {
+      "enebular": "plugin/enebular.js"
+    }
+  },
   "scripts": {
     "build": "tsc",
     "test": "npm run typecheck:scripts && vitest run",

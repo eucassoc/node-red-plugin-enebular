@@ -57,7 +57,7 @@
   }
   function badge(text, kind) { return el("span", "enb-badge " + (kind || ""), text); }
   /** Message catalog: plugin/locales/<lang>/enebular.json, namespace = "<npm module>/<plugin file name>" (Node-RED registry/lib/loader.js). */
-  var NS = "node-red-plugin-enebular/enebular:";
+  var NS = "@eucassoc/node-red-plugin-enebular/enebular:";
   /** Translate a key. The editor's i18next uses __name__ placeholders and does not HTML-escape values (escapeValue:false): esc() them before RED.notify. */
   function t(key, vars) { return RED._(NS + key, vars); }
   /** Marks a key that is translated later (dynamic lookup tables); returns the key. */

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# enebular-plugin installer: self-extracting. The base64 tarball of node-red-plugin-enebular follows the __PAYLOAD__ line.
+# enebular-plugin installer: self-extracting. The base64 tarball of @eucassoc/node-red-plugin-enebular follows the __PAYLOAD__ line.
 # Delivered as an enebular file asset with exec; the agent runs it with cwd=<assets>/<destPath>/ and logs stdout/stderr.
 set -euo pipefail
 
@@ -88,7 +88,7 @@ mkdir -p "$STAGING"
 sed -n '/^__PAYLOAD__$/,$p' "$0" | tail -n +2 | { base64 -d 2>/dev/null || base64 -D; } > "$STAGING/plugin.tgz"
 [ -s "$STAGING/plugin.tgz" ] || exit 1
 cat > "$STAGING/package.json" <<'JSON'
-{"dependencies":{"node-red":"5.0.9","node-red-plugin-enebular":"file:./plugin.tgz"}}
+{"dependencies":{"node-red":"5.0.9","@eucassoc/node-red-plugin-enebular":"file:./plugin.tgz"}}
 JSON
 
 STEP="npm install"
@@ -96,7 +96,7 @@ STEP="npm install"
 
 STEP="verify"
 [ -e "$STAGING/node_modules/.bin/node-red" ] || exit 1
-VERSION="$(sed -n 's/.*"version"[^"]*"\([^"]*\)".*/\1/p' "$STAGING/node_modules/node-red-plugin-enebular/package.json" | head -n 1)"
+VERSION="$(sed -n 's/.*"version"[^"]*"\([^"]*\)".*/\1/p' "$STAGING/node_modules/@eucassoc/node-red-plugin-enebular/package.json" | head -n 1)"
 [ -n "$VERSION" ] || exit 1
 
 # 4. Swap (same filesystem: instant)

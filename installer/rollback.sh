@@ -6,7 +6,7 @@
 # then restart the agent (sudo systemctl restart enebular-agent-<user>).
 # Nothing is deleted: the live runtime is moved aside into node-red/.enebular-rolledback-<time>-<pid>/.
 # Idempotent: it refuses unless the live runtime is the plugin's (node-red/package.json depends on
-# node-red-plugin-enebular), and the backup it used is renamed to node-red/.enebular-restored-<time>-<pid>/
+# @eucassoc/node-red-plugin-enebular, or node-red-plugin-enebular from before the rename), and the backup it used is renamed to node-red/.enebular-restored-<time>-<pid>/
 # so a second run never picks it (or the next backup) again.
 set -euo pipefail
 
@@ -37,7 +37,7 @@ for p in "$NR" "$NR/node_modules" "$NR/package.json" "$NR/package-lock.json" "$C
 done
 
 STEP="not a plugin runtime"
-grep -q '"node-red-plugin-enebular"[[:space:]]*:' "$NR/package.json" || exit 1
+grep -qE '"(@eucassoc/)?node-red-plugin-enebular"[[:space:]]*:' "$NR/package.json" || exit 1
 
 # The oldest backup that CONTAINS node_modules and package.json. Backups made by failed or retried runs can lack
 # node_modules (the run stopped before the swap); names sort by time (.enebular-backup-YYYYMMDD-HHMMSS-pid).

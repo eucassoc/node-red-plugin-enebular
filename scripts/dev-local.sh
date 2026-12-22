@@ -7,8 +7,8 @@ UD="${NR_USERDIR:-/tmp/nr-local}"
 NR_PORT="${NR_PORT:-1880}"
 export FAKE_PORT="${FAKE_PORT:-8099}"
 (cd "$ROOT" && npm run build >/dev/null)
-mkdir -p "$UD/node_modules"
-ln -sfn "$ROOT" "$UD/node_modules/node-red-plugin-enebular"
+mkdir -p "$UD/node_modules/@eucassoc"
+ln -sfn "$ROOT" "$UD/node_modules/@eucassoc/node-red-plugin-enebular"
 SECRET='"dev-secret"'; [ "${PLAINTEXT:-}" = "1" ] && SECRET=false
 cat > "$UD/settings.js" <<JS
 module.exports = {

@@ -1,7 +1,7 @@
-# node-red-plugin-enebular
+# @eucassoc/node-red-plugin-enebular
 
-純正 Node-RED と enebular をつなぐ Node-RED プラグイン（デモ／提案用）。
-A Node-RED plugin that bridges stock Node-RED with the enebular IoT platform (demo / proposal).
+純正 Node-RED と enebular をつなぐ Node-RED プラグイン。一般社団法人エンドユーザーコンピューティング協会（EUCA）が開発・公開しています。株式会社ウフルの公式製品ではありません。
+A Node-RED plugin that bridges stock Node-RED with the enebular IoT platform, developed and published by the End User Computing Association (EUCA). It is not an official product of Uhuru Corporation.
 
 - [日本語](#日本語)
 - [English](#english)
@@ -9,6 +9,14 @@ A Node-RED plugin that bridges stock Node-RED with the enebular IoT platform (de
 ---
 
 ## 日本語
+
+### ご利用にあたって
+- このプラグインは EUCA が開発・公開しているもので、enebular を提供する株式会社ウフルの公式製品ではありません。「enebular」の名称は、対応するサービスを示すために使っています。
+- このプラグインを使って enebular を利用する場合も、**enebular 利用規約が適用されます**。
+- ウフルは、このプラグインの動作、サポート、API の互換性を保証しません。enebular の API は予告なく変わることがあります。
+- **インストーラで Node-RED を入れ替えた実行環境は、ウフルのサポート対象外です。** 元に戻す手順は下の「元に戻す」にあります。
+- このプラグインへのお問い合わせは、[GitHub Issues](https://github.com/eucassoc/node-red-plugin-enebular/issues) で EUCA が受け付けます。ウフルのサポートへは問い合わせないでください。
+- メールアドレスとパスワードは enebular へのログインにだけ使い、EUCA や第三者のサーバーには送りません。
 
 ### できること
 - 手元の純正 Node-RED のサイドバー「enebular」から、ログイン、プロジェクト選択、フロー一覧、フローを開く。
@@ -35,13 +43,19 @@ A Node-RED plugin that bridges stock Node-RED with the enebular IoT platform (de
   ```
 
 ### 手元への導入
-npm にはまだ公開していません。tarball から入れます（`node-red` には依存しないので、2つ目の Node-RED は入りません。対応する版は `package.json` の `node-red.version`（`>=4.0.0`）で示しています）。
+Node-RED のユーザーディレクトリで npm から入れて、Node-RED を再起動します（`node-red` には依存しないので、2つ目の Node-RED は入りません。対応する版は `package.json` の `node-red.version`（`>=4.0.0`）で示しています）。
 
 ```sh
-git clone <this repo> && cd node-red-plugin-enebular
-npm install && npm run build && npm pack          # node-red-plugin-enebular-0.1.0.tgz
-cd ~/.node-red && npm install /path/to/node-red-plugin-enebular-0.1.0.tgz
+cd ~/.node-red && npm install @eucassoc/node-red-plugin-enebular
 node-red                                          # 再起動
+```
+
+ソースから入れるときは tarball を作ります。
+
+```sh
+git clone https://github.com/eucassoc/node-red-plugin-enebular.git && cd node-red-plugin-enebular
+npm install && npm run build && npm pack          # eucassoc-node-red-plugin-enebular-0.1.0.tgz
+cd ~/.node-red && npm install /path/to/eucassoc-node-red-plugin-enebular-0.1.0.tgz
 ```
 
 ### 他の人との同時編集（競合の検出）
@@ -75,12 +89,12 @@ node-red                                          # 再起動
 - `NRPE_PLUGIN_RESTART` … 導入後の再起動用。すぐに消します。
 - **enebular は `ENEBULAR_` で始まる環境変数名を受け付けません（HTTP 400）。** そのため接頭辞は `NRPE_` です。
 
-### 注意（デモでの割り切り）
-- このプラグインは enebular の **内部 API** を使い、すべての要求に `x-source: enebular-webui` を付けて **enebular の Web 画面になりすまして** います。公式に認められた使い方ではありません。デモ用のプロジェクトだけで使ってください。
+### 注意
+- このプラグインは、enebular の Web 画面が使っている API（公開 API ではありません）を、ウフルの許諾を得て、利用者本人のアカウントで使っています。すべての要求に `x-source: enebular-webui` を付けます。API は予告なく変わることがあり、そのときはこのプラグインが動かなくなることがあります。
 - 実行環境の状態（`install-ok`、`pubkey`、`cred-ack`）は実行環境のログでしか確かめられません。enebular のログは 30〜60 秒遅れて届き、**行が欠けることがあります**（通しの確認で実際に起きました。`docs/e2e-results.md`）。導入の完了はファイル配信の状態でも確かめますが、`pubkey` と `cred-ack` はログだけが頼りです。`cred-ack` が届かなかった場合も、時間切れでクレデンシャルの環境変数は必ず消します（機器側にはすでに保存されていることが多いです）。
 - 実行環境一覧の API（`GET .../execution-environment/agent`）が返すのは `id`、`deviceId`、`identifier`、`connectionId`、`title` だけです（確認済み）。接続状態や今のフローは含まれないため、一覧には出していません。
 - 実行環境の Node-RED は純正 5.0.9 に入れ替わります。enebular 独自のノード（`@uhuru/enebular-ai-contrib` など）や、最初から入っていた firebase・pubnub・pi-gpio などのノードは引き継ぎません。
-- 元に戻すには、機器で `installer/rollback.sh` を実行環境の実行ユーザーで実行し、実行環境を再起動します（`sudo -u enebular bash rollback.sh && sudo systemctl restart enebular-agent-enebular`）。スクリプトは **`node_modules` を含むバックアップのうち最も古いもの**（`node-red/.enebular-backup-*`）を選びます。失敗した実行のバックアップには `node_modules` がないためです。今の実行環境は消さずに `node-red/.enebular-rolledback-*` へ移します。使ったバックアップは `node-red/.enebular-restored-*` に名前を変えます。今の `node-red/package.json` が `node-red-plugin-enebular` に依存していなければ（すでに戻した後など）「`rollback-fail not a plugin runtime`」で何もせずに止まるので、2回実行しても安全です。詳しくは `docs/e2e-results.md`。
+- **元に戻す:** 入れ替えた実行環境はウフルのサポート対象外です。元に戻すには、機器で `installer/rollback.sh` を実行環境の実行ユーザーで実行し、実行環境を再起動します（`sudo -u enebular bash rollback.sh && sudo systemctl restart enebular-agent-enebular`）。スクリプトは **`node_modules` を含むバックアップのうち最も古いもの**（`node-red/.enebular-backup-*`）を選びます。失敗した実行のバックアップには `node_modules` がないためです。今の実行環境は消さずに `node-red/.enebular-rolledback-*` へ移します。使ったバックアップは `node-red/.enebular-restored-*` に名前を変えます。今の `node-red/package.json` が `@eucassoc/node-red-plugin-enebular`（名前を変える前の `node-red-plugin-enebular` も含みます）に依存していなければ（すでに戻した後など）「`rollback-fail not a plugin runtime`」で何もせずに止まるので、2回実行しても安全です。詳しくは `docs/e2e-results.md`。
 
 ### enebular への提案
 1. 外部ツール向けの正式な API（API キー、または専用の `x-source`）。
@@ -97,6 +111,14 @@ node-red                                          # 再起動
 ---
 
 ## English
+
+### Before you use it
+- This plugin is developed and published by EUCA. It is not an official product of Uhuru Corporation, the provider of enebular. The name "enebular" is used only to identify the service it works with.
+- **The enebular Terms of Service apply** when you use enebular through this plugin.
+- Uhuru does not guarantee this plugin's behaviour, support or API compatibility. The enebular API may change without notice.
+- **An execution environment whose Node-RED was replaced by the installer is not supported by Uhuru.** See "To roll back" below for how to undo it.
+- Questions about this plugin are handled by EUCA through [GitHub Issues](https://github.com/eucassoc/node-red-plugin-enebular/issues). Please do not contact Uhuru's support about it.
+- Your email address and password are used only to log in to enebular. They are never sent to EUCA or any third-party server.
 
 ### What it does
 - From the "enebular" sidebar of a stock Node-RED: log in, pick a project, list flows, open a flow.
@@ -123,13 +145,19 @@ node-red                                          # 再起動
   ```
 
 ### Install (local)
-The plugin is not on npm yet, so install it from a tarball. It does not depend on `node-red`, so no second Node-RED is installed; the supported range is declared as `node-red.version` (`>=4.0.0`) in `package.json`:
+Install it from npm in your Node-RED user directory, then restart Node-RED. It does not depend on `node-red`, so no second Node-RED is installed; the supported range is declared as `node-red.version` (`>=4.0.0`) in `package.json`:
 
 ```sh
-git clone <this repo> && cd node-red-plugin-enebular
-npm install && npm run build && npm pack          # node-red-plugin-enebular-0.1.0.tgz
-cd ~/.node-red && npm install /path/to/node-red-plugin-enebular-0.1.0.tgz
+cd ~/.node-red && npm install @eucassoc/node-red-plugin-enebular
 node-red                                          # restart
+```
+
+To install from source, build a tarball:
+
+```sh
+git clone https://github.com/eucassoc/node-red-plugin-enebular.git && cd node-red-plugin-enebular
+npm install && npm run build && npm pack          # eucassoc-node-red-plugin-enebular-0.1.0.tgz
+cd ~/.node-red && npm install /path/to/eucassoc-node-red-plugin-enebular-0.1.0.tgz
 ```
 
 ### Concurrent edits (conflict detection)
@@ -163,12 +191,12 @@ Duplicated flows that share node ids fail closed: after one flow's handoff repla
 - `NRPE_PLUGIN_RESTART` triggers a restart after an install and is removed right away.
 - **enebular rejects env names starting with `ENEBULAR_` (HTTP 400)**, so this plugin uses the `NRPE_` prefix.
 
-### Caveats (demo trade-offs)
-- The plugin uses enebular's **internal API**. Every request carries `x-source: enebular-webui`, which **impersonates the enebular web UI**. This is not an officially supported use. Use it with a demo project only.
+### Caveats
+- The plugin uses the API behind the enebular web UI (not a public API) with your own account, with Uhuru's permission. Every request carries `x-source: enebular-webui`. The API may change without notice, and the plugin may then stop working.
 - Execution environment state (`install-ok`, `pubkey`, `cred-ack`) is visible only through execution environment logs. enebular delivers them 30–60 s late and **can drop lines**; this happened during the e2e run (see `docs/e2e-results.md`). Install completion is also confirmed from the file-deploy status, but `pubkey` and `cred-ack` depend on logs alone. When a `cred-ack` never arrives, the credential env variable is still removed after the timeout; by then the device usually has stored the credentials already.
 - The execution environment list API (`GET .../execution-environment/agent`) returns only `id`, `deviceId`, `identifier`, `connectionId` and `title` (verified), with no connection status or current flow, so the execution environment rows show neither.
 - The execution environment's Node-RED becomes stock 5.0.9. enebular-specific nodes (such as `@uhuru/enebular-ai-contrib`) and the preinstalled firebase, pubnub and pi-gpio nodes are not carried over.
-- To roll back, run `installer/rollback.sh` on the device as the execution environment run user, then restart the execution environment: `sudo -u enebular bash rollback.sh && sudo systemctl restart enebular-agent-enebular`. The script picks **the oldest `node-red/.enebular-backup-*` that contains `node_modules`**, because backups from failed runs have none. It moves the live runtime aside into `node-red/.enebular-rolledback-*` instead of deleting it, and renames the backup it used to `node-red/.enebular-restored-*`. It refuses with `rollback-fail not a plugin runtime` and changes nothing when the live `node-red/package.json` does not depend on `node-red-plugin-enebular` (for example after a rollback), so running it twice is safe. Details are in `docs/e2e-results.md`.
+- **To roll back:** an execution environment whose Node-RED was replaced is not supported by Uhuru. To roll back, run `installer/rollback.sh` on the device as the execution environment run user, then restart the execution environment: `sudo -u enebular bash rollback.sh && sudo systemctl restart enebular-agent-enebular`. The script picks **the oldest `node-red/.enebular-backup-*` that contains `node_modules`**, because backups from failed runs have none. It moves the live runtime aside into `node-red/.enebular-rolledback-*` instead of deleting it, and renames the backup it used to `node-red/.enebular-restored-*`. It refuses with `rollback-fail not a plugin runtime` and changes nothing when the live `node-red/package.json` does not depend on `@eucassoc/node-red-plugin-enebular` or on its old name `node-red-plugin-enebular` (for example after a rollback), so running it twice is safe. Details are in `docs/e2e-results.md`.
 
 ### Proposals for enebular
 1. An official API for external tools (API keys or a dedicated `x-source`).

@@ -196,6 +196,17 @@ export function registerRoutes(RED: RED): void {
     if (!f) throw new BadRequest("no flow is open");
     return f;
   };
+  /** Whether the open flow belongs to the selected project (another project may be selected while it stays open). */
+  const openHere = (x: Ctx): boolean => {
+    const c = x.session.config();
+    return !!c.openFlowId && (c.openFlowProjectId ?? c.projectId) === c.projectId;
+  };
+  /** The open flow, for work with the selected project's execution environments: refused when it is another project's. */
+  const openFlowHere = (x: Ctx): string => {
+    const f = openFlowId(x);
+    if (!openHere(x)) throw new BadRequest("the open flow is in another project");
+    return f;
+  };
 
   function wrap(fn: (req: Request, res: Response) => Promise<unknown> | unknown) {
     return async (req: Request, res: Response, _next: unknown) => {
@@ -253,7 +264,16 @@ export function registerRoutes(RED: RED): void {
       email: cfg.email ?? null,
       projectId: cfg.projectId ?? null,
       // tabs: the open flow's tabs in this editor, for the sidebar to mark them (empty until opened or saved by 0.1.2+)
-      openFlow: cfg.openFlowId ? { id: cfg.openFlowId, title: cfg.openFlowTitle ?? cfg.openFlowId, tabs: x.flows.membership(cfg.openFlowId)?.tabs ?? [] } : null,
+      openFlow: cfg.openFlowId
+        ? {
+            id: cfg.openFlowId,
+            title: cfg.openFlowTitle ?? cfg.openFlowId,
+            tabs: x.flows.membership(cfg.openFlowId)?.tabs ?? [],
+            projectId: cfg.openFlowProjectId ?? cfg.projectId ?? null,
+            projectTitle: cfg.openFlowProjectTitle ?? null,
+            here: openHere(x),
+          }
+        : null,
       plaintext: x.store.plaintext,
       hasBackup: !!newestBackup(x),
       notices: x.flows.takeNotices(),
@@ -284,6 +304,20 @@ export function registerRoutes(RED: RED): void {
     return api.listFlows(x.session.client(), pid);
   });
 
+  /** The project's title for display (cosmetic: undefined when it cannot be read). */
+  async function projectTitle(x: Ctx, pid: string | undefined): Promise<string | undefined> {
+    if (!pid) return undefined;
+    try {
+      const list = await api.listProjects(x.session.client());
+      const items = (Array.isArray(list) ? list : (list as { items?: unknown[] })?.items ?? []) as Record<string, unknown>[];
+      const hit = items.find((i) => i?.id === pid);
+      const t = hit?.title ?? hit?.name;
+      return typeof t === "string" && t ? t : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   /**
    * Puts an enebular flow into the editor as tab(s) of its own, next to the user's flows. Only one enebular flow is open
    * at a time: the tabs of the open one (another flow) are taken out, and so are this flow's own tabs when it is opened
@@ -293,7 +327,7 @@ export function registerRoutes(RED: RED): void {
   async function putIntoEditor(
     x: Ctx,
     authz: string | undefined,
-    t: { flowId?: string; title: string; flows: api.Node[]; create?: () => Promise<string> },
+    t: { flowId?: string; title: string; projectTitle?: string; flows: api.Node[]; create?: () => Promise<string> },
   ): Promise<{ flowId: string; tab: string | null }> {
     const base = adminBase(RED);
     const cur = await adminCall(base, "flows", "GET", authz, { "Node-RED-API-Version": "v1" });
@@ -313,12 +347,16 @@ export function registerRoutes(RED: RED): void {
       label: t.title,
       newId: () => randomBytes(8).toString("hex"),
     });
+    // a reopened flow keeps its own project; any other flow is in the selected project
+    const pid = t.flowId ? x.session.projectOf(t.flowId) : x.session.config().projectId;
+    const reopened = !!t.flowId && openId === t.flowId;
     const flowId = t.flowId ?? (await t.create!());
     x.plain.writeJson(`${BACKUPS}/${new Date().toISOString().replace(/:/g, "-")}.json`, local);
     // only the flows that changed are restarted
     const r = await adminCall(base, "flows", "POST", authz, { "Node-RED-Deployment-Type": "flows", "Node-RED-API-Version": "v1" }, JSON.stringify(merged.flows));
     if (r.status < 200 || r.status >= 300) throw new Error(`could not apply flows (HTTP ${r.status})`);
-    x.session.setOpenFlow(flowId, t.title);
+    const ptitle = t.projectTitle || (reopened ? x.session.config().openFlowProjectTitle : undefined) || (await projectTitle(x, pid));
+    x.session.setOpenFlow(flowId, t.title, pid, ptitle);
     x.flows.setMembership(flowId, merged.membership);
     x.flows.setBaseline(flowId, t.flows);
     return { flowId, tab: merged.membership.tabs[0] ?? null };
@@ -335,14 +373,15 @@ export function registerRoutes(RED: RED): void {
       let title = typeof b.title === "string" && b.title ? b.title : "";
       if (!title) {
         try {
-          const pid = x.session.config().projectId!;
+          const pid = x.session.projectOf(flowId)!;
           const list = await api.listFlows(x.session.client(), pid);
           const items = (Array.isArray(list) ? list : (list as { items?: unknown[] })?.items ?? []) as Record<string, unknown>[];
           const hit = items.find((i) => i?.id === flowId);
           title = String(hit?.title ?? hit?.name ?? "");
         } catch { /* title is cosmetic */ }
       }
-      const r = await putIntoEditor(x, authz, { flowId, title: title || flowId, flows });
+      const pt = typeof b.projectTitle === "string" && b.projectTitle ? b.projectTitle : undefined;
+      const r = await putIntoEditor(x, authz, { flowId, title: title || flowId, projectTitle: pt, flows });
       return { warnings, tab: r.tab };
     });
   });
@@ -356,7 +395,8 @@ export function registerRoutes(RED: RED): void {
     if (!pid) throw new BadRequest("no enebular project selected");
     const authz = req.headers.authorization;
     return x.queue.run(async () => {
-      const r = await putIntoEditor(x, authz, { title, flows: [], create: async () => (await api.createFlow(x.session.client(), pid, title)).id });
+      const pt = typeof b.projectTitle === "string" && b.projectTitle ? b.projectTitle : undefined;
+      const r = await putIntoEditor(x, authz, { title, projectTitle: pt, flows: [], create: async () => (await api.createFlow(x.session.client(), pid, title)).id });
       return { flowId: r.flowId, tab: r.tab };
     });
   });
@@ -448,7 +488,7 @@ export function registerRoutes(RED: RED): void {
         }),
       ),
     );
-    const fid = x.session.config().openFlowId;
+    const fid = openHere(x) ? x.session.config().openFlowId : undefined;
     // Forget handed-off records of agents that are gone. Only for the open flow: records are keyed by ids alone, so another
     // project's agents must not be mistaken for deleted ones.
     if (fid) x.handoff.pruneAgents(fid, new Set(list.map((a) => a.id)));
@@ -482,7 +522,7 @@ export function registerRoutes(RED: RED): void {
     const aid = id(req.params.aid, "agentId");
     const b = body(req);
     if (!Array.isArray(b.nodes)) throw new BadRequest("nodes must be an array");
-    const fid = openFlowId(x);
+    const fid = openFlowHere(x);
     const cur = x.vault.getOverride(fid, aid);
     // Only the open enebular flow's nodes: the sidebar sends the editor's credential nodes, and the editor's whole flow set.
     const m = x.flows.membership(fid);
@@ -510,7 +550,7 @@ export function registerRoutes(RED: RED): void {
   put("/agents/:aid/overrides", (req) => {
     const x = c();
     const b = body(req);
-    const fid = openFlowId(x);
+    const fid = openFlowHere(x);
     const aid = id(req.params.aid, "agentId");
     if (!isObj(b.values)) throw new BadRequest("values must be {nodeId: {field: string|null}}");
     const merged: Creds = {};
@@ -536,7 +576,7 @@ export function registerRoutes(RED: RED): void {
     const b = body(req);
     if (!Array.isArray(b.agentIds) || b.agentIds.length === 0) throw new BadRequest("agentIds must be a non-empty array");
     for (const a of b.agentIds) id(a, "agentId");
-    return { jobId: x.deploy.start(openFlowId(x), id(b.versionId, "versionId"), b.agentIds as string[]) };
+    return { jobId: x.deploy.start(openFlowHere(x), id(b.versionId, "versionId"), b.agentIds as string[]) };
   });
   // Deploys the current state: the flows last deployed in this Node-RED (read through the admin API with the caller's
   // Authorization, like /open), saved to enebular if needed, as the newest or a new version.
@@ -548,7 +588,7 @@ export function registerRoutes(RED: RED): void {
     for (const a of b.agentIds) id(a, "agentId");
     if (b.packages !== undefined && !isObj(b.packages)) throw new BadRequest("packages must be an object");
     const pk = b.packages as Record<string, string> | undefined;
-    const fid = openFlowId(x);
+    const fid = openFlowHere(x);
     const authz = req.headers.authorization;
     const base = adminBase(RED);
     const prepare = async () => {

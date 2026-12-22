@@ -42,7 +42,7 @@ export class Session {
   }
 
   logout(): void {
-    const { email: _e, password: _p, projectId: _pid, openFlowId: _f, openFlowTitle: _t, ...rest } = this.config();
+    const { email: _e, password: _p, projectId: _pid, openFlowId: _f, openFlowTitle: _t, openFlowProjectId: _fp, openFlowProjectTitle: _ft, ...rest } = this.config();
     this.save(rest);
     this.cached = undefined;
     this.reset();
@@ -55,19 +55,34 @@ export class Session {
     return this.cached;
   }
 
-  /** A different project drops the open-flow binding (that flow belongs to the old project). */
+  /**
+   * Selects another project. The open flow stays open (it is in the editor, and saving it goes to its own project);
+   * a flow opened before 0.1.2 has no project recorded, so the project it was opened in is recorded first.
+   */
   setProject(pid: string): void {
     const cur = this.config();
     if (cur.projectId === pid) return;
-    const { openFlowId: _f, openFlowTitle: _t, ...rest } = cur;
-    this.save({ ...rest, projectId: pid });
+    const keep = cur.openFlowId && !cur.openFlowProjectId && cur.projectId ? { openFlowProjectId: cur.projectId } : {};
+    this.save({ ...cur, ...keep, projectId: pid });
     this.reset();
   }
-  setOpenFlow(fid: string, title: string): void {
-    this.save({ ...this.config(), openFlowId: fid, openFlowTitle: title });
+  setOpenFlow(fid: string, title: string, pid?: string, projectTitle?: string): void {
+    const { openFlowProjectTitle: _ft, ...cur } = this.config();
+    this.save({
+      ...cur,
+      openFlowId: fid,
+      openFlowTitle: title,
+      openFlowProjectId: pid ?? cur.projectId,
+      ...(projectTitle ? { openFlowProjectTitle: projectTitle } : {}),
+    });
   }
   clearOpenFlow(): void {
-    const { openFlowId: _f, openFlowTitle: _t, ...rest } = this.config();
+    const { openFlowId: _f, openFlowTitle: _t, openFlowProjectId: _fp, openFlowProjectTitle: _ft, ...rest } = this.config();
     this.save(rest);
+  }
+  /** The project of `fid`: the open flow's own project for the open flow, else the selected project. */
+  projectOf(fid: string): string | undefined {
+    const c = this.config();
+    return c.openFlowId === fid ? (c.openFlowProjectId ?? c.projectId) : c.projectId;
   }
 }

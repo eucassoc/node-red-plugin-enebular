@@ -68,7 +68,7 @@ cd ~/.node-red && npm install /path/to/eucassoc-node-red-plugin-enebular-0.1.0.t
 2. フロー一覧から「open」。enebular のフローは**新しいタブとして追加**され、手元のフロー（とそのクレデンシャル）はそのまま残ります。追加したタブが前面に出ます。開いているフローのタブには、タブ名の前に enebular のロゴが付きます（表示だけで、タブ名は変えないので enebular には保存されません）。
    - どのタブ・設定ノードがその enebular のフローかを `.enebular/flow-tabs.json`（ID だけ）に記録します。enebular に保存するとき・バージョンを作るとき・配信するときは、**そのタブと、タブ内のノードが使う設定ノード・サブフロー**だけを送り、手元の他のタブは送りません。タブ内で新しく追加した設定ノードも含まれます。新しく作ったタブは含まれません（enebular のフローに足したいノードは、そのタブの中に置いてください）。
    - enebular のフローは一度に1つだけ開きます。別の enebular のフローを開くと、今開いているフローのタブは閉じます（enebular に保存していない変更は失われます。開く前の確認で知らせます）。同じフローをもう一度「open」すると（競合のときの「enebularの内容を開き直す」も同じ）、そのフローのタブだけを enebular の内容で置き換えます。どちらの場合も、手元のフローと、それが使っている設定ノードは残します。
-   - 開いているフローは、フロー一覧で「開いています」と表示します。
+   - 開いているフローは、フロー一覧で「開いています」と表示し、「フロー」の下に「プロジェクト名/フロー名」で出します。
    - 「フロー」の見出しの右の「new」で、enebular に空のフローを作り（名前を聞きます。初期値は「Node-RED 日時」）、そのフロー名の空のタブで開きます。開いていた enebular のフローのタブは、別のフローを開くときと同じく閉じます。
    - フロー一覧の各行の「delete」で、enebular 上のフローを削除します（確認あり。enebular 上のフローとそのバージョンは元に戻せません）。開いているフローを削除したときは、そのタブはエディタにふつうのタブとして残し、結び付きを外します。このプラグインがそのフローのために手元に持っていたもの（タブの記録、目印、クレデンシャル、デバイス固有の値）は消します。
    - 手元に、enebular のフローと同じ ID の**別の**ノードがあるときは、手元のフローを置き換えないよう、何もせずに 409 `ids in use` で止めます（まったく同じノードなら共有します）。
@@ -84,7 +84,7 @@ cd ~/.node-red && npm install /path/to/eucassoc-node-red-plugin-enebular-0.1.0.t
 6. 必要なら「device values」で、その実行環境だけのパスワードなどを入れる。
 7. 実行環境を選んで「deploy」。今のNode-REDで最後にデプロイした内容を配信します（enebular に未保存なら先に保存し、直近のバージョンと同じならそれを、違えば「Node-RED 日時」のバージョンを作ります）。エディタに未デプロイの変更があるときは、先にNode-REDでデプロイするよう案内します。過去のバージョンに戻すときは、バージョンの「このバージョンを配信」を使います。配信のあと、クレデンシャルを暗号化して受け渡します。クレデンシャルが何も入っていないフローでは受け渡しを省き（環境変数の変更も再起動も待ちもなし）、「認証情報なし」と表示して完了します。
 8. 実行環境の鍵が変わると（再導入など）赤い「key changed」と、固定済みの指紋・今の指紋が出ます。その実行環境にはクレデンシャルを送りません。理由が分かっていれば「forget key」で両方の指紋を確かめてから固定済みの鍵を消すと、次の更新で今の鍵を固定します。
-- プロジェクトを切り替えると、開いていたフローとの結び付きは外れます。
+- プロジェクトを切り替えても、開いているフローはそのまま開いています。「フロー」の下に「開いています」と「プロジェクト名/フロー名」で出し続け、Node-RED でデプロイすると、そのフローのプロジェクトに保存します。実行環境へのデプロイとデバイス固有の値は、実行環境一覧が選んだプロジェクトのものなので、開いているフローのプロジェクトを選んでいるときだけ使えます。
 
 ### 途中で止まったときの後始末
 インストーラのファイルアセット、`NRPE_PLUGIN_CRED`、`NRPE_PLUGIN_RESTART` は、作る**前に** `.enebular/pending-cleanup.json`（平文。ID と変数名だけで秘密は含みません）に記録し、片付けが済んだら消します。手元の Node-RED が作業の途中で止まった場合は、起動（またはログイン）後に enebular を使う最初の要求のときに、共有キューを通して片付けます（`NRPE_PLUGIN=1` は残し、環境変数の一式を空にしません）。結果は Node-RED のログ（`[enebular] cleanup: ...`）に出ます。失敗したものは記録を残し、1分後以降の次の要求でやり直します。
@@ -180,7 +180,7 @@ The sidebar follows the Node-RED editor language (User Settings -> Language): En
 2. "open" a flow. The enebular flow is **added as new tab(s)**; your local flows (and their credentials) stay as they are, and the added tab is brought to the front. The open flow's tabs show the enebular logo before their name (display only: the tab name is not changed, so nothing extra is saved to enebular).
    - Which tabs and config nodes are that enebular flow is recorded in `.enebular/flow-tabs.json` (ids only). Saving to enebular, creating a version and deploying send **only those tabs and the config nodes and subflows their nodes use**; your other tabs are never sent. A config node you add while editing the tab is included; a new tab is not (put nodes meant for the enebular flow on its tab).
    - One enebular flow is open at a time. Opening another enebular flow closes the open flow's tabs (changes not saved to enebular are lost; the confirmation before opening says so). Opening the same flow again (also "reopen from enebular" after a conflict) replaces only that flow's tabs with the content on enebular. Either way, your own flows and the config nodes they use stay.
-   - The flow list marks the open flow as "open now".
+   - The flow list marks the open flow as "open now", and "Flows" shows it as "project name/flow name".
    - "new" at the right of the "Flows" heading creates an empty flow on enebular (it asks for a name; the default is "Node-RED" and the date and time) and opens it as an empty tab named after the flow. The tabs of the enebular flow that was open are closed, as when opening another flow.
    - "delete" on a row of the flow list deletes that flow on enebular (with a confirmation; the flow and its versions on enebular cannot be restored). If it is the open flow, its tabs stay in the editor as ordinary tabs and the editor is unbound from it. What this plugin kept locally for the flow (its tabs record, fingerprint, credentials and device values) is removed.
    - If the editor has a **different** node with the same id as a node of the enebular flow, nothing is changed and the route answers 409 `ids in use`, so that your flows are not replaced (an identical node is shared).
@@ -196,7 +196,7 @@ The sidebar follows the Node-RED editor language (User Settings -> Language): En
 6. Optionally, enter per-device values ("device values") for that execution environment.
 7. Pick execution environments, then "deploy". This deploys what was last deployed in this Node-RED (it is saved to enebular first if needed; the newest version is reused when it is the same, otherwise a "Node-RED <date time>" version is created). If the editor has undeployed changes, it asks you to deploy in Node-RED first. To go back to an older version, use "deploy this version" on that version. Credentials are handed over, encrypted, after the deploy. A flow without any credential value skips the handoff (no env change, no restart, no wait) and shows "no credentials".
 8. When an execution environment's key changes (for example after a reinstall), the execution environment shows a red "key changed" badge with the pinned and the current fingerprint, and credentials are not delivered to it. If you know why it changed, "forget key" shows both fingerprints for confirmation and removes the pinned key; the next refresh pins the current one.
-- Switching to another project unbinds the open flow.
+- Switching to another project keeps the open flow open. It stays shown under "Flows" as "open now" with "project name/flow name", and a Node-RED deploy saves it to its own project. Deploying to execution environments and device values work only while the open flow's project is selected, because the execution environment list is the selected project's.
 
 ### Cleanup after an interrupted job
 The installer asset, `NRPE_PLUGIN_CRED` and `NRPE_PLUGIN_RESTART` are recorded in `.enebular/pending-cleanup.json` **before** they are created (plain JSON with ids and variable names only, no secrets), and each record is cleared once its cleanup succeeded. If the local Node-RED stops mid-job, the first request that talks to enebular after the restart (or after a login) sweeps the records through the shared queue: the asset is deleted and the variables are removed, keeping `NRPE_PLUGIN=1` so the env set is never empty. The outcome goes to the Node-RED log (`[enebular] cleanup: ...`); failed items keep their record and are retried on a later request, at most once a minute.

@@ -8,16 +8,29 @@ import { Session } from "../../src/local/session";
 const mk = () => new Session(new LocalStore(mkdtempSync(join(tmpdir(), "enb-s-")), "sec"));
 
 describe("Session", () => {
-  it("changing the project clears the open flow; selecting the same project keeps it", () => {
+  it("changing the project keeps the open flow in its own project", () => {
+    const s = mk();
+    s.setProject("P1");
+    s.setOpenFlow("F1", "Demo", "P1", "Proj One");
+    s.setProject("P1");
+    expect(s.config()).toMatchObject({ projectId: "P1", openFlowId: "F1", openFlowTitle: "Demo", openFlowProjectId: "P1", openFlowProjectTitle: "Proj One" });
+    s.setProject("P2");
+    expect(s.config()).toMatchObject({ projectId: "P2", openFlowId: "F1", openFlowTitle: "Demo", openFlowProjectId: "P1", openFlowProjectTitle: "Proj One" });
+    expect(s.projectOf("F1")).toBe("P1");
+    expect(s.projectOf("F9")).toBe("P2");
+  });
+
+  it("a flow opened before 0.1.2 (no project recorded) keeps the project it was opened in", () => {
     const s = mk();
     s.setProject("P1");
     s.setOpenFlow("F1", "Demo");
-    s.setProject("P1");
-    expect(s.config()).toMatchObject({ projectId: "P1", openFlowId: "F1", openFlowTitle: "Demo" });
-    s.setProject("P2");
-    expect(s.config().projectId).toBe("P2");
-    expect(s.config().openFlowId).toBeUndefined();
-    expect(s.config().openFlowTitle).toBeUndefined();
+    expect(s.config().openFlowProjectId).toBe("P1");
+    const legacy = mk();
+    legacy.setProject("P1");
+    // as 0.1.1 wrote it
+    (legacy as unknown as { save(c: object): void }).save({ ...legacy.config(), openFlowId: "F1", openFlowTitle: "Demo" });
+    legacy.setProject("P2");
+    expect(legacy.projectOf("F1")).toBe("P1");
   });
 
   it("clearOpenFlow keeps the project", () => {

@@ -92,14 +92,15 @@ export class FlowService {
     else { this.memberMemo = members; this.memo = bases; }
   }
 
-  private pid(): string {
-    const p = this.s.config().projectId;
+  /** The project of flow `fid` (the open flow keeps its own project when another one is selected). */
+  private pid(fid: string): string {
+    const p = this.s.projectOf(fid);
     if (!p) throw new Error("no enebular project selected");
     return p;
   }
 
   async openPayload(fid: string): Promise<{ flows: Node[]; warnings: string[] }> {
-    const r = await api.getFlow(this.s.client(), this.pid(), fid);
+    const r = await api.getFlow(this.s.client(), this.pid(fid), fid);
     const shared = this.v.getShared(fid);
     const flows = r.flow.map((n) => (Object.prototype.hasOwnProperty.call(shared, n.id) ? { ...n, credentials: shared[n.id] } : n));
     const warnings = r.credentialIds.length > 0 ? ["enebular-side credentials are not carried over"] : [];
@@ -115,7 +116,7 @@ export class FlowService {
     force = false,
   ): Promise<void> {
     return this.q.run(async () => {
-      const remote = await api.getFlow(this.s.client(), this.pid(), fid);
+      const remote = await api.getFlow(this.s.client(), this.pid(fid), fid);
       const flows = this.pick(fid, all, remote.flow);
       await this.saveNow(fid, flows, packages, credsOf, force, remote);
     });
@@ -131,7 +132,7 @@ export class FlowService {
     known?: { flow: Node[] },
   ): Promise<void> {
     // Conflict check before every PUT: someone else changed the enebular flow since our baseline, and it is not what we save anyway.
-    const remote = known ?? (await api.getFlow(this.s.client(), this.pid(), fid));
+    const remote = known ?? (await api.getFlow(this.s.client(), this.pid(fid), fid));
     const base = this.baseline(fid);
     if (!force) {
       if (base === undefined) {
@@ -144,7 +145,7 @@ export class FlowService {
       }
     }
     // Ordering: remote PUT first, then local creds, so a failed PUT leaves the vault untouched.
-    await api.putFlowSource(this.s.client(), this.pid(), fid, { flow: flows, packages });
+    await api.putFlowSource(this.s.client(), this.pid(fid), fid, { flow: flows, packages });
     this.setBaseline(fid, flows);
     this.setMembership(fid, membershipOf(flows));
     this.syncCreds(fid, flows, credsOf);
@@ -175,7 +176,7 @@ export class FlowService {
     force = false,
   ): Promise<{ versionId: string; created: boolean }> {
     const c = this.s.client();
-    const pid = this.pid();
+    const pid = this.pid(fid);
     // The version list is read first (all pages), so the window between the remote check and the decision is short.
     const versions = await api.listAllVersions(c, pid, fid);
     const remote = await api.getFlow(c, pid, fid);
@@ -215,16 +216,16 @@ export class FlowService {
   private notices: string[] = [];
 
   listVersions(fid: string) {
-    return api.listVersions(this.s.client(), this.pid(), fid);
+    return api.listVersions(this.s.client(), this.pid(fid), fid);
   }
   getVersion(fid: string, vid: string) {
-    return api.getVersion(this.s.client(), this.pid(), fid, vid);
+    return api.getVersion(this.s.client(), this.pid(fid), fid, vid);
   }
 
   createVersion(fid: string, title: string, description: string, all: Node[]): Promise<{ id: string }> {
     return this.q.run(async () => {
       const c = this.s.client();
-      const pid = this.pid();
+      const pid = this.pid(fid);
       const remote = await api.getFlow(c, pid, fid);
       if (!sameFlow(remote.flow, this.pick(fid, all, remote.flow))) throw new Error("enebular flow differs from local; save first");
       return api.createVersion(c, pid, fid, title, description);

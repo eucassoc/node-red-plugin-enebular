@@ -6,6 +6,9 @@ export type AppConfig = {
   password?: string;
   projectId?: string;
   openFlowId?: string;
+  /** The project the open flow belongs to (kept when another project is selected); missing before 0.1.2. */
+  openFlowProjectId?: string;
+  openFlowProjectTitle?: string;
   openFlowTitle?: string;
 };
 

@@ -76,6 +76,7 @@ li.enb-ene-tab > a.red-ui-tab-label::before { content: ""; display: inline-block
     [/^no flow is open$/, function () { return t("err.noFlowOpen"); }],
     [/^no backup to restore$/, function () { return t("err.noBackup"); }],
     [/^ids in use$/, function () { return t("err.idsInUse"); }],
+    [/^the open flow is in another project$/, function () { return t("err.otherProject"); }],
     [/^the enebular flow's tabs are not in this editor$/, function () { return t("err.tabsGone"); }],
     [/^local admin API timeout$/, function () { return t("err.adminTimeout"); }],
     [/^enebular (\S+) (\S+) timed out after (\d+) ms$/, function (m) { return t("err.timeout", { method: m[1], path: m[2], ms: m[3] }); }],
@@ -100,6 +101,18 @@ li.enb-ene-tab > a.red-ui-tab-label::before { content: ""; display: inline-block
   function esc(v) { return $("<div>").text(String(v)).html(); }
   function items(res) { return Array.isArray(res) ? res : (res && Array.isArray(res.items) ? res.items : []); }
   function titleOf(o) { return o.title || o.name || o.id; }
+  /** The selected project's title, for the server to record with an opened flow. */
+  function selectedProjectTitle() {
+    var pid = S.status && S.status.projectId;
+    for (var i = 0; i < S.projects.length; i++) if (S.projects[i].id === pid) return titleOf(S.projects[i]);
+    return "";
+  }
+  /** "<project>/<flow>" for the open flow; it keeps its own project when another project is selected. */
+  function openLabel(of) {
+    var pt = of.projectTitle;
+    if (!pt) for (var i = 0; i < S.projects.length; i++) if (S.projects[i].id === of.projectId) pt = titleOf(S.projects[i]);
+    return (pt || of.projectId || "?") + "/" + of.title;
+  }
 
   var inflight = 0;
   var activeJobs = 0;
@@ -457,7 +470,7 @@ li.enb-ene-tab > a.red-ui-tab-label::before { content: ""; display: inline-block
     var st = S.status;
     var sec = section(t("flows.heading"), foc(btn(t("flows.new"), "primary enb-guard", newFlowDialog), "flows-new"), "flows", t("loading.flows"));
     if (st.openFlow) {
-      sec.append(el("div", "enb-row").append(badge(t("flows.openBadge"), "good")).append(el("span", "enb-grow", st.openFlow.title)));
+      sec.append(el("div", "enb-row").append(badge(t("flows.openBadge"), "good")).append(el("span", "enb-grow", openLabel(st.openFlow))));
     } else {
       sec.append(el("div", "enb-sub", t("flows.noneOpen")));
     }
@@ -494,7 +507,7 @@ li.enb-ene-tab > a.red-ui-tab-label::before { content: ""; display: inline-block
     var st = S.status || {};
     var notes = [];
     if (st.openFlow && st.openFlow.id === targetId) notes.push(t("flows.reopenNote", { title: st.openFlow.title }));
-    else if (st.openFlow) notes.push(t("flows.closeOpen", { title: st.openFlow.title }));
+    else if (st.openFlow) notes.push(t("flows.closeOpen", { title: openLabel(st.openFlow) }));
     if (RED.nodes.dirty()) notes.push(t("flows.dirtyNote"));
     return notes;
   }
@@ -515,7 +528,7 @@ li.enb-ene-tab > a.red-ui-tab-label::before { content: ""; display: inline-block
   function openFlow(f) {
     function go() {
       setOverlay(t("loading.opening")); // stays up until the reload below
-      api("POST", "open", { flowId: f.id, title: titleOf(f) }).done(function (r) { setUnsaved(null); reloadInto(r); }) // only once the other flow is really open
+      api("POST", "open", { flowId: f.id, title: titleOf(f), projectTitle: selectedProjectTitle() }).done(function (r) { setUnsaved(null); reloadInto(r); }) // only once the other flow is really open
         .fail(function (x) { setOverlay(null); RED.notify(t("flows.openFailed", { error: esc(errMsg(x)) }), "error"); });
     }
     var notes = openNotes(f.id);
@@ -562,7 +575,7 @@ li.enb-ene-tab > a.red-ui-tab-label::before { content: ""; display: inline-block
         if (!title) { msg.append(errLine(t("err.titleRequired"))); return; }
         d.dialog("close");
         setOverlay(t("loading.creating")); // stays up until the reload
-        api("POST", "flows", { title: title }).done(function (r) { setUnsaved(null); reloadInto(r); })
+        api("POST", "flows", { title: title, projectTitle: selectedProjectTitle() }).done(function (r) { setUnsaved(null); reloadInto(r); })
           .fail(function (x) { setOverlay(null); RED.notify(t("flows.newFailed", { error: esc(errMsg(x)) }), "error"); refresh(); });
       } }
     ]);
@@ -594,8 +607,9 @@ li.enb-ene-tab > a.red-ui-tab-label::before { content: ""; display: inline-block
       var info = el("span", "enb-grow").append(el("div", "", titleOf(v)));
       var sub = [v.comment || v.description, v.createdAt].filter(Boolean).join(" - ");
       if (sub) info.append(el("div", "enb-sub", sub));
-      row.append(info).append(foc(btn(t("common.view"), "", function () { viewVersion(v); }), "view-" + v.id))
-        .append(foc(btn(t("versions.deployThis"), "enb-guard", function () { deployDialog(v); }), "deploy-v-" + v.id));
+      row.append(info).append(foc(btn(t("common.view"), "", function () { viewVersion(v); }), "view-" + v.id));
+      // deploying needs the open flow's own project to be the selected one (the execution environments listed are the selected project's)
+      if (S.status.openFlow && S.status.openFlow.here) row.append(foc(btn(t("versions.deployThis"), "enb-guard", function () { deployDialog(v); }), "deploy-v-" + v.id));
       sec.append(row);
     });
     if (S.versionsLoaded && !S.versions.length && !S.error.versions && !S.loading.versions) sec.append(el("div", "enb-sub", t("versions.none")));
@@ -640,7 +654,10 @@ li.enb-ene-tab > a.red-ui-tab-label::before { content: ""; display: inline-block
 
   function renderAgents() {
     var st = S.status;
-    var sec = section(t("agents.heading"), foc(btn(t("common.deploy"), "primary enb-guard", function () { deployDialog(null); }), "agents-deploy"), "agents", t("loading.agents"));
+    // Deploying and device values work on the open flow, which may belong to another project than the selected one.
+    var away = !!(st.openFlow && !st.openFlow.here);
+    var sec = section(t("agents.heading"), away ? null : foc(btn(t("common.deploy"), "primary enb-guard", function () { deployDialog(null); }), "agents-deploy"), "agents", t("loading.agents"));
+    if (away) sec.append(el("div", "enb-sub", t("agents.otherProject", { name: openLabel(st.openFlow) })));
     S.agents.forEach(function (a) {
       var row = el("div", "enb-row");
       var info = el("span", "enb-grow").append(el("div", "", a.title || a.identifier || a.id));
@@ -656,7 +673,7 @@ li.enb-ene-tab > a.red-ui-tab-label::before { content: ""; display: inline-block
       info.append(line);
       row.append(info);
       if (a.keyChanged) row.append(foc(btn(t("agents.forgetKey"), "enb-guard", function () { forgetKeyDialog(a); }), "forget-" + a.id));
-      if (st.openFlow) row.append(foc(btn(t("agents.deviceValues"), "", function () { overridesDialog(a); }), "values-" + a.id));
+      if (st.openFlow && !away) row.append(foc(btn(t("agents.deviceValues"), "", function () { overridesDialog(a); }), "values-" + a.id));
       if (!a.hasPlugin) row.append(foc(btn(t("common.install"), "enb-guard", function () { installDialog(a); }), "install-" + a.id));
       else row.append(foc(btn(t("agents.updatePlugin"), "enb-guard", function () { installDialog(a, true); }), "update-" + a.id));
       sec.append(row);
